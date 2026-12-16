@@ -312,11 +312,12 @@ test("US-04: građanin otvara svoju prijavu i vidi trenutni status i istoriju pr
 
 test("US-04: u detaljima se vidi nadležna služba kada je prijava dodeljena", async () => {
   const sluzba = db.prepare("SELECT id, naziv FROM sluzba ORDER BY id LIMIT 1").get();
-  db.prepare("UPDATE prijava SET sluzba_id = ? WHERE id = ?").run(sluzba.id, lazinaPrijava);
+  db.prepare("UPDATE prijava SET sluzba_id = ?, dodeljena = '2026-12-17 08:00:00' WHERE id = ?")
+    .run(sluzba.id, lazinaPrijava);
 
   const r = await posalji("GET", `/prijave/${lazinaPrijava}`, null, laza);
   assert.equal(r.status, 200);
-  assert.deepEqual(r.telo.sluzba, { id: sluzba.id, naziv: sluzba.naziv });
+  assert.deepEqual(r.telo.sluzba, { id: sluzba.id, naziv: sluzba.naziv, dodeljena: "2026-12-17 08:00:00" });
 });
 
 test("US-04: građanin ne može da otvori tuđu prijavu (404)", async () => {

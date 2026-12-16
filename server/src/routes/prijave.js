@@ -1,5 +1,6 @@
 // US-02 Prijavljivanje problema, US-04 Praćenje statusa prijave,
-// US-08 Pregled pristiglih prijava i US-09 Promena statusa prijave
+// US-08 Pregled pristiglih prijava, US-09 Promena statusa prijave
+// i US-12 Dodeljivanje prijava nadležnim službama
 import { Router } from "express";
 import { db, transakcija } from "../db/index.js";
 import { prijavljen, uloga } from "../middleware/auth.js";
@@ -134,7 +135,7 @@ const UPIT_PRIJAVE = `
          p.kreirana, p.izmenjena,
          p.podnosilac_id, u.ime AS podnosilac_ime, u.prezime AS podnosilac_prezime,
          k.id AS kategorija_id, k.naziv AS kategorija_naziv,
-         s.id AS sluzba_id, s.naziv AS sluzba_naziv
+         s.id AS sluzba_id, s.naziv AS sluzba_naziv, p.dodeljena AS sluzba_dodeljena
   FROM prijava p
   JOIN korisnik u ON u.id = p.podnosilac_id
   JOIN kategorija k ON k.id = p.kategorija_id
@@ -210,7 +211,8 @@ function detaljiPrijave(p, zaSluzbenika) {
     ...javnaPrijava(p),
     // US-09: građanin vidi zašto je prijava odbijena (null ako nije odbijena)
     razlogOdbijanja: p.razlog_odbijanja,
-    sluzba: sluzba(p),
+    // US-12: kojoj je službi prijava dodeljena i kada (null dok nije dodeljena)
+    sluzba: p.sluzba_id ? { id: p.sluzba_id, naziv: p.sluzba_naziv, dodeljena: p.sluzba_dodeljena } : null,
   };
 
   if (!zaSluzbenika) {
@@ -410,6 +412,59 @@ router.patch("/:id/status", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) 
        VALUES (?, ?, ?, ?)`
     ).run(prijava.id, prijava.status, status, req.korisnik.id);
   });
+
+  res.json(detaljiPrijave(ucitajPrijavu(prijava.id), true));
+});
+
+// ---------------------------------------------------------------------------
+// US-12: PATCH /api/prijave/:id/sluzba – službenik dodeljuje prijavu nadležnoj službi
+// Telo: { sluzbaId }   (id iz GET /api/sluzbe; broj ili broj kao tekst)
+// Odgovor: 200 { ...detalji kao GET /api/prijave/:id za službenika }
+//          ili 400 { greska [, polja] } / 404 { greska }
+// ---------------------------------------------------------------------------
+router.patch("/:id/sluzba", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) => {
+  if (!ispravanId(req.params.id)) {
+    return res.status(400).json({ greska: PORUKA_NEISPRAVAN_ID });
+  }
+
+  // Kriterijum: služba se bira sa ponuđene liste (GET /api/sluzbe)
+  const s = req.body?.sluzbaId;
+  const polja = {};
+  let sluzbaId = null;
+  if (!poslato(s)) {
+    polja.sluzbaId = "Služba je obavezna";
+  } else {
+    // Prihvatamo broj (2) ili broj kao tekst ("2"), jer select na formi šalje tekst
+    if (Number.isInteger(s) || (typeof s === "string" && /^\d+$/.test(s))) sluzbaId = Number(s);
+    const postoji = sluzbaId !== null
+      ? db.prepare("SELECT id FROM sluzba WHERE id = ?").get(sluzbaId)
+      : undefined;
+    if (!postoji) polja.sluzbaId = "Izabrana služba ne postoji";
+  }
+
+  if (Object.keys(polja).length > 0) {
+    return res.status(400).json({ greska: "Proverite unete podatke", polja });
+  }
+
+  const prijava = db
+    .prepare("SELECT id, status, sluzba_id FROM prijava WHERE id = ?")
+    .get(Number(req.params.id));
+  if (!prijava) {
+    return res.status(404).json({ greska: PORUKA_NE_POSTOJI });
+  }
+  if (prijava.status === "ODBIJENA") {
+    return res.status(400).json({ greska: "Odbijenoj prijavi ne može se dodeliti služba" });
+  }
+
+  // Kriterijum: sistem pamti kojoj je službi prijava dodeljena.
+  // Promena dodele drugoj službi je dozvoljena. Ponovni izbor iste službe ne menja
+  // ništa, da bi vreme dodele ostalo ono prvo.
+  if (prijava.sluzba_id !== sluzbaId) {
+    db.prepare(
+      `UPDATE prijava SET sluzba_id = ?, dodeljena = datetime('now'), izmenjena = datetime('now')
+       WHERE id = ?`
+    ).run(sluzbaId, prijava.id);
+  }
 
   res.json(detaljiPrijave(ucitajPrijavu(prijava.id), true));
 });

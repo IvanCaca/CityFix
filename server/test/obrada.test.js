@@ -1,4 +1,4 @@
-// Testovi za US-09 Promena statusa prijave.
+// Testovi za US-09 Promena statusa prijave i US-12 Dodeljivanje prijava nadležnim službama.
 // Po jedan test za svaki kriterijum prihvatanja i za svaku grešku.
 // Pokretanje: npm test   (koristi posebnu, privremenu bazu – vaša lokalna baza se ne dira)
 import { test, before, after } from "node:test";
@@ -22,6 +22,7 @@ let admin;
 let gradjanin;
 let vesna;
 let kategorijaId;
+let sluzbe;
 
 const STATUSI = ["NA_CEKANJU", "PRIHVACENA", "U_OBRADI", "RESENA", "ODBIJENA"];
 const STARO_VREME = "2020-01-01 10:00:00";
@@ -36,6 +37,7 @@ before(async () => {
   gradjanin = await prijaviSe("gradjanin", "gradjanin123");
   vesna = await noviGradjanin("vesna", "Vesna", "Vesić");
   kategorijaId = db.prepare("SELECT id FROM kategorija WHERE aktivna = 1 ORDER BY id LIMIT 1").get().id;
+  sluzbe = db.prepare("SELECT id, naziv FROM sluzba ORDER BY id").all();
 });
 
 after(() => {
@@ -87,6 +89,7 @@ async function novaPrijava(naslov = "Rupa na kolovozu") {
 }
 
 const promeniStatus = (id, telo, token = sluzbenik) => posalji("PATCH", `/prijave/${id}/status`, telo, token);
+const dodeliSluzbu = (id, telo, token = sluzbenik) => posalji("PATCH", `/prijave/${id}/sluzba`, telo, token);
 
 const idKorisnika = (korisnickoIme) =>
   db.prepare("SELECT id FROM korisnik WHERE korisnicko_ime = ?").get(korisnickoIme).id;
@@ -315,6 +318,148 @@ test("US-09: građanin ne može da menja status (403), neprijavljen korisnik dob
   }
 
   const bezTokena = await posalji("PATCH", `/prijave/${id}/status`, { status: "PRIHVACENA" });
+  assert.equal(bezTokena.status, 401);
+
+  assert.deepEqual(stanje(id), pre);
+});
+
+// ---------------------------- US-12 ----------------------------
+
+test("US-12: službenik dodeljuje prijavu službi i sistem pamti dodelu", async () => {
+  const id = await novaPrijava();
+  db.prepare("UPDATE prijava SET status = 'PRIHVACENA' WHERE id = ?").run(id);
+  const [s] = sluzbe;
+
+  const r = await dodeliSluzbu(id, { sluzbaId: s.id });
+  assert.equal(r.status, 200);
+  assert.equal(r.telo.sluzba.id, s.id);
+  assert.equal(r.telo.sluzba.naziv, s.naziv);
+  assert.ok(r.telo.sluzba.dodeljena);
+
+  const sacuvana = db.prepare("SELECT sluzba_id, dodeljena, izmenjena, status FROM prijava WHERE id = ?").get(id);
+  assert.equal(sacuvana.sluzba_id, s.id);
+  assert.equal(sacuvana.dodeljena, r.telo.sluzba.dodeljena);
+  assert.equal(sacuvana.dodeljena.slice(0, 10), sada().slice(0, 10));
+  assert.notEqual(sacuvana.izmenjena, STARO_VREME, "vreme izmene mora biti osveženo");
+  assert.equal(sacuvana.status, "PRIHVACENA", "dodela ne menja status");
+});
+
+test("US-12: odgovor ima isti oblik kao službenički detalji prijave", async () => {
+  const id = await novaPrijava();
+
+  const r = await dodeliSluzbu(id, { sluzbaId: sluzbe[1].id }, admin);
+  assert.equal(r.status, 200);
+  const detalji = await posalji("GET", `/prijave/${id}`, null, sluzbenik);
+  assert.deepEqual(r.telo, detalji.telo);
+  assert.ok(r.telo.podnosilac);
+  assert.ok(r.telo.istorija[0].promenio);
+});
+
+test("US-12: sluzbaId može biti broj ili broj kao tekst", async () => {
+  const id = await novaPrijava();
+  const r = await dodeliSluzbu(id, { sluzbaId: String(sluzbe[2].id) });
+  assert.equal(r.status, 200);
+  assert.equal(r.telo.sluzba.id, sluzbe[2].id);
+});
+
+test("US-12: prijava se može ponovo dodeliti drugoj službi", async () => {
+  const id = await novaPrijava();
+  await dodeliSluzbu(id, { sluzbaId: sluzbe[0].id });
+  db.prepare("UPDATE prijava SET dodeljena = ? WHERE id = ?").run(STARO_VREME, id);
+
+  const r = await dodeliSluzbu(id, { sluzbaId: sluzbe[1].id });
+  assert.equal(r.status, 200);
+  assert.equal(r.telo.sluzba.id, sluzbe[1].id);
+  assert.notEqual(r.telo.sluzba.dodeljena, STARO_VREME, "vreme dodele se osvežava pri promeni službe");
+  assert.equal(db.prepare("SELECT sluzba_id FROM prijava WHERE id = ?").get(id).sluzba_id, sluzbe[1].id);
+});
+
+test("US-12: ponovni izbor iste službe ne menja vreme dodele", async () => {
+  const id = await novaPrijava();
+  await dodeliSluzbu(id, { sluzbaId: sluzbe[0].id });
+  db.prepare("UPDATE prijava SET dodeljena = ?, izmenjena = ? WHERE id = ?").run(STARO_VREME, STARO_VREME, id);
+
+  const r = await dodeliSluzbu(id, { sluzbaId: sluzbe[0].id });
+  assert.equal(r.status, 200);
+  assert.equal(r.telo.sluzba.dodeljena, STARO_VREME);
+  assert.equal(r.telo.izmenjena, STARO_VREME);
+});
+
+test("US-12: služba je obavezna i mora postojati (400, polja.sluzbaId), a ništa se ne menja", async () => {
+  const id = await novaPrijava();
+  const pre = stanje(id);
+
+  for (const telo of [{}, { sluzbaId: "" }, { sluzbaId: null }, { sluzbaId: 99999 }, { sluzbaId: "abc" },
+    { sluzbaId: 1.5 }, { sluzbaId: -1 }, { sluzbaId: "1.5" }]) {
+    const r = await dodeliSluzbu(id, telo);
+    assert.equal(r.status, 400, JSON.stringify(telo));
+    assert.ok(r.telo.greska);
+    assert.ok(r.telo.polja.sluzbaId, JSON.stringify(telo));
+  }
+  assert.deepEqual(stanje(id), pre);
+});
+
+test("US-12: odbijenoj prijavi ne može se dodeliti služba (400)", async () => {
+  const id = await novaPrijava();
+  await promeniStatus(id, { status: "ODBIJENA", razlog: "Nije komunalni problem" });
+  const pre = stanje(id);
+
+  const r = await dodeliSluzbu(id, { sluzbaId: sluzbe[0].id });
+  assert.equal(r.status, 400);
+  assert.ok(r.telo.greska);
+  assert.deepEqual(stanje(id), pre);
+});
+
+test("US-12: dodela ne menja status i ne upisuje ništa u istoriju statusa", async () => {
+  const id = await novaPrijava();
+  const pre = stanje(id);
+
+  await dodeliSluzbu(id, { sluzbaId: sluzbe[0].id });
+
+  const posle = stanje(id);
+  assert.equal(posle.prijava.status, pre.prijava.status);
+  assert.deepEqual(posle.istorija, pre.istorija);
+});
+
+test("US-12: u detaljima prijave službenik i građanin vide trenutnu dodelu", async () => {
+  const id = await novaPrijava();
+
+  const pre = await posalji("GET", `/prijave/${id}`, null, sluzbenik);
+  assert.equal(pre.telo.sluzba, null, "dok nije dodeljena, služba je null");
+
+  const dodela = await dodeliSluzbu(id, { sluzbaId: sluzbe[3].id });
+  const ocekivano = { id: sluzbe[3].id, naziv: sluzbe[3].naziv, dodeljena: dodela.telo.sluzba.dodeljena };
+
+  const zaSluzbenika = await posalji("GET", `/prijave/${id}`, null, sluzbenik);
+  assert.deepEqual(zaSluzbenika.telo.sluzba, ocekivano);
+
+  const zaGradjanina = await posalji("GET", `/prijave/${id}`, null, vesna);
+  assert.deepEqual(zaGradjanina.telo.sluzba, ocekivano);
+});
+
+test("US-12: neispravan broj prijave → 400, nepostojeća prijava → 404", async () => {
+  for (const id of ["abc", "1.5", "-1"]) {
+    const r = await dodeliSluzbu(id, { sluzbaId: sluzbe[0].id });
+    assert.equal(r.status, 400, `id ${id}`);
+    assert.ok(r.telo.greska);
+  }
+
+  const r = await dodeliSluzbu(999999, { sluzbaId: sluzbe[0].id });
+  assert.equal(r.status, 404);
+  assert.ok(r.telo.greska);
+});
+
+test("US-12: građanin ne može da dodeli službu (403), neprijavljen korisnik dobija 401", async () => {
+  const id = await novaPrijava();
+  const pre = stanje(id);
+
+  for (const token of [vesna, gradjanin]) {
+    const r = await dodeliSluzbu(id, { sluzbaId: sluzbe[0].id }, token);
+    assert.equal(r.status, 403);
+    assert.ok(r.telo.greska);
+  }
+
+  const bezTokena = await posalji("PATCH", `/prijave/${id}/sluzba`, { sluzbaId: sluzbe[0].id });
   assert.equal(bezTokena.status, 401);
 
   assert.deepEqual(stanje(id), pre);
