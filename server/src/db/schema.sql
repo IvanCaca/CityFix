@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS sluzba (
 -- Prijava problema (US-02, US-04, US-08, US-09, US-12)
 CREATE TABLE IF NOT EXISTS prijava (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  naslov            TEXT    NOT NULL,              -- kratak naziv problema (iz dizajna)
   opis              TEXT    NOT NULL,
 
   -- Lokacija je obavezna: adresa ILI tačka na mapi

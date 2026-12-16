@@ -12,12 +12,12 @@ const kategorije = [
   "Neuređene javne površine",
 ];
 
+// Nadležne službe (JKP) – nazive po potrebi uskladiti sa dizajnom u Figmi
 const sluzbe = [
-  ["Služba za puteve i trotoare", "Popravka kolovoza, trotoara i saobraćajnih površina"],
-  ["Služba javne rasvete", "Održavanje ulične rasvete"],
-  ["Služba za čistoću", "Uklanjanje otpada i divljih deponija"],
-  ["Služba za urbanu opremu", "Klupe, kante, stajališta, igrališta"],
-  ["Služba za zelene površine", "Parkovi, travnjaci i javne površine"],
+  ["JKP „Putevi”", "Popravka kolovoza, trotoara i saobraćajnih površina"],
+  ["JKP „Javna rasveta”", "Održavanje ulične rasvete"],
+  ["JKP „Čistoća i zelenilo”", "Uklanjanje otpada i divljih deponija, održavanje parkova i zelenih površina"],
+  ["JKP „Urbana oprema”", "Klupe, kante, stajališta, igrališta"],
 ];
 
 // Test nalozi SAMO za razvoj – pre puštanja u rad obrisati ili promeniti lozinke
@@ -44,5 +44,5 @@ transakcija(() => {
 
 const broj = (tabela) => db.prepare(`SELECT COUNT(*) AS n FROM ${tabela}`).get().n;
 console.log(
-  `Seed gotov: ${broj("kategorija")} kategorija, ${broj("sluzba")} službi, ${broj("korisnik")} korisnika.`
+  `Seed gotov – kategorije: ${broj("kategorija")}, službe: ${broj("sluzba")}, korisnici: ${broj("korisnik")}.`
 );

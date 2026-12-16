@@ -14,12 +14,18 @@ cityfix/
 │       └── main.jsx
 ├── server/              Node.js API i baza
 │   ├── src/
-│   │   ├── index.js     server i rute (/api/...)
+│   │   ├── index.js     pokreće server
+│   │   ├── app.js       registracija svih ruta
+│   │   ├── routes/
+│   │   │   └── auth.js      registracija i prijava (US-01, US-16)
+│   │   ├── middleware/
+│   │   │   └── auth.js      provera tokena i uloge
 │   │   └── db/
 │   │       ├── schema.sql   model baze (EN-02)
 │   │       ├── seed.js      početni podaci (EN-03)
 │   │       ├── reset.js     brisanje i ponovno pravljenje baze
 │   │       └── index.js     konekcija ka bazi
+│   ├── test/            automatski testovi (npm test)
 │   └── data/            lokalna baza (ne ide na Git)
 └── CONTRIBUTING.md      pravila rada u timu
 ```
@@ -66,6 +72,7 @@ Otvorite http://localhost:5173. Treba da piše „Baza: povezana” i da se vidi
 | `npm run dev` | Pokreće server i restartuje ga pri svakoj izmeni koda |
 | `npm run db:seed` | Unosi početne podatke (može više puta, ne duplira) |
 | `npm run db:reset` | **Briše lokalnu bazu** i pravi je ponovo; koristiti posle izmene `schema.sql` |
+| `npm test` | Pokreće automatske testove (koriste posebnu privremenu bazu) |
 
 ## Test nalozi (samo za razvoj)
 
@@ -84,7 +91,7 @@ Lozinke su u bazi sačuvane kao hash (bcrypt), nikad kao običan tekst.
 | `korisnik` | Nalozi sa ulogom GRADJANIN, SLUZBENIK ili ADMIN | US-01, US-10, US-16 |
 | `kategorija` | Kategorije problema | US-02, US-17 |
 | `sluzba` | Nadležne službe | US-12 |
-| `prijava` | Prijava problema sa lokacijom, statusom i dodeljenom službom | US-02, US-04, US-08, US-09, US-12 |
+| `prijava` | Prijava problema: naslov, opis, lokacija, status, dodeljena služba | US-02, US-04, US-08, US-09, US-12 |
 | `istorija_statusa` | Svaka promena statusa: ko, kada, iz kog u koji status | US-09 |
 
 Pravila koja baza sama proverava:
@@ -96,8 +103,35 @@ Tabele za kasnije priče (fotografija, komentar, glas, ocena, obaveštenje) doda
 
 ## API (trenutno)
 
-| Metoda | Ruta | Opis |
-|---|---|---|
-| GET | `/api/health` | Provera da server i baza rade |
-| GET | `/api/kategorije` | Aktivne kategorije problema |
-| GET | `/api/sluzbe` | Nadležne službe |
+| Metoda | Ruta | Pristup | Opis |
+|---|---|---|---|
+| GET | `/api/health` | svi | Provera da server i baza rade |
+| GET | `/api/kategorije` | svi | Aktivne kategorije problema |
+| GET | `/api/sluzbe` | službenik, admin | Nadležne službe |
+| POST | `/api/auth/registracija` | svi | US-01: nalog građanina |
+| POST | `/api/auth/prijava` | svi | US-16: vraća token i podatke o korisniku |
+| GET | `/api/auth/ja` | prijavljeni | Podaci o prijavljenom korisniku |
+
+### Registracija – `POST /api/auth/registracija`
+```json
+{ "ime": "Pera", "prezime": "Perić", "korisnickoIme": "pera", "email": "pera@primer.rs", "lozinka": "lozinka123" }
+```
+- `201 { "id": 4 }` – uspešno
+- `400` (neispravni podaci) ili `409` (zauzeto ime ili e-mail):
+  `{ "greska": "...", "polja": { "email": "E-mail adresa nije ispravna" } }`. Frontend prikazuje `polja.X` ispod odgovarajućeg polja.
+
+Pravila: sva polja obavezna, korisničko ime 3–30 znakova (slova, brojevi, `. _ -`), lozinka najmanje 8 znakova. Uloga je uvek GRADJANIN.
+
+### Prijava – `POST /api/auth/prijava`
+```json
+{ "korisnickoIme": "pera", "lozinka": "lozinka123" }
+```
+- `200 { "token": "...", "korisnik": { "id", "ime", "prezime", "korisnickoIme", "uloga" } }`
+- `401 { "greska": "Pogrešno korisničko ime ili lozinka" }`
+- `403 { "greska": "Nalog je deaktiviran..." }`
+
+### Za frontend
+- Token sačuvati (npr. u `localStorage`) i slati uz svaki zahtev: `Authorization: Bearer <token>`.
+- Posle prijave izabrati ekrane prema `korisnik.uloga`: `GRADJANIN` → Moje prijave, `SLUZBENIK` → Pristigle prijave, `ADMIN` → admin panel.
+- Pri učitavanju aplikacije pozvati `GET /api/auth/ja`. Ako vrati `401`, obrisati token i poslati korisnika na prijavu.
+- Greške uvek dolaze kao `{ "greska": "poruka" }`.
