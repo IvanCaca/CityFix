@@ -17,7 +17,8 @@ cityfix/
 │   │   ├── index.js     pokreće server
 │   │   ├── app.js       registracija svih ruta
 │   │   ├── routes/
-│   │   │   └── auth.js      registracija i prijava (US-01, US-16)
+│   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
+│   │   │   └── prijave.js   prijave problema (US-02, US-04)
 │   │   ├── middleware/
 │   │   │   └── auth.js      provera tokena i uloge
 │   │   └── db/
@@ -111,6 +112,7 @@ Tabele za kasnije priče (fotografija, komentar, glas, ocena, obaveštenje) doda
 | POST | `/api/auth/registracija` | svi | US-01: nalog građanina |
 | POST | `/api/auth/prijava` | svi | US-16: vraća token i podatke o korisniku |
 | GET | `/api/auth/ja` | prijavljeni | Podaci o prijavljenom korisniku |
+| POST | `/api/prijave` | građanin | US-02: prijava novog problema |
 
 ### Registracija – `POST /api/auth/registracija`
 ```json
@@ -129,6 +131,20 @@ Pravila: sva polja obavezna, korisničko ime 3–30 znakova (slova, brojevi, `. 
 - `200 { "token": "...", "korisnik": { "id", "ime", "prezime", "korisnickoIme", "uloga" } }`
 - `401 { "greska": "Pogrešno korisničko ime ili lozinka" }`
 - `403 { "greska": "Nalog je deaktiviran..." }`
+
+### Nova prijava problema – `POST /api/prijave` (US-02)
+Samo uloga GRADJANIN. Lokacija je adresa, tačka na mapi (`lat` i `lng`) ili oboje:
+```json
+{ "naslov": "Rupa na kolovozu", "opis": "Velika rupa ispred zgrade.", "kategorijaId": 1, "adresa": "Bulevar oslobođenja 10" }
+```
+```json
+{ "naslov": "Rupa na kolovozu", "opis": "Velika rupa ispred zgrade.", "kategorijaId": 1, "lat": 45.2671, "lng": 19.8335 }
+```
+- `201 { "id": 7, "status": "NA_CEKANJU" }` – uspešno
+- `400 { "greska": "Proverite unete podatke", "polja": { "naslov": "...", "lokacija": "Unesite adresu ili označite lokaciju na mapi" } }`
+- `401` (nije prijavljen), `403` (službenik ili admin)
+
+Pravila: naslov 3–100 znakova, opis obavezan (do 2000), kategorija iz `GET /api/kategorije` (`kategorijaId` može biti broj ili broj kao tekst), adresa do 200 znakova, `lat` i `lng` se šalju **kao brojevi** (ne tekst), `lat` od -90 do 90, `lng` od -180 do 180. Moguća polja u `polja`: `naslov`, `opis`, `kategorijaId`, `adresa`, `lat`, `lng`, `lokacija`.
 
 ### Za frontend
 - Token sačuvati (npr. u `localStorage`) i slati uz svaki zahtev: `Authorization: Bearer <token>`.
