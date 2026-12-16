@@ -201,3 +201,151 @@ test("US-02: službenik i administrator ne mogu da podnesu prijavu (403)", async
     assert.ok(r.telo.greska);
   }
 });
+
+// ---------------------------- US-04 ----------------------------
+
+// Dva nova građanina sa svojim prijavama – da bi se proverilo da niko ne vidi tuđe
+let mila;
+let laza;
+const milinePrijave = [];
+let lazinaPrijava;
+
+test("US-04: „Moje prijave” vraća samo prijave prijavljenog građanina", async () => {
+  mila = await noviGradjanin("mila");
+  laza = await noviGradjanin("laza");
+
+  for (const naslov of ["Prva prijava", "Druga prijava", "Treća prijava"]) {
+    const r = await posalji("POST", "/prijave", ispravnaPrijava({ naslov }), mila);
+    milinePrijave.push(r.telo.id);
+  }
+  lazinaPrijava = (await posalji("POST", "/prijave", ispravnaPrijava({ naslov: "Lazina prijava" }), laza)).telo.id;
+
+  const r = await posalji("GET", "/prijave/moje", null, mila);
+  assert.equal(r.status, 200);
+  assert.equal(r.telo.length, 3);
+  assert.deepEqual(r.telo.map((p) => p.id).sort(), [...milinePrijave].sort());
+
+  const lazine = await posalji("GET", "/prijave/moje", null, laza);
+  assert.deepEqual(lazine.telo.map((p) => p.id), [lazinaPrijava]);
+});
+
+test("US-04: svaka prijava u listi ima naslov, kategoriju, lokaciju, status i datume", async () => {
+  const r = await posalji("GET", "/prijave/moje", null, laza);
+  const p = r.telo[0];
+  assert.equal(p.naslov, "Lazina prijava");
+  assert.ok(p.opis);
+  assert.equal(p.kategorija.id, kategorijaId);
+  assert.ok(p.kategorija.naziv);
+  assert.equal(p.adresa, "Bulevar oslobođenja 10, Novi Sad");
+  assert.ok("lat" in p && "lng" in p);
+  assert.equal(p.status, "NA_CEKANJU");
+  assert.ok(p.kreirana);
+  assert.ok(p.izmenjena);
+});
+
+test("US-04: „Moje prijave” prikazuje najnovije prve", async () => {
+  // Prijave napravljene u istoj sekundi imaju isto vreme, pa im ovde postavljamo različito
+  const [prva, druga, treca] = milinePrijave;
+  const postaviVreme = db.prepare("UPDATE prijava SET kreirana = ? WHERE id = ?");
+  postaviVreme.run("2026-01-01 10:00:00", prva);
+  postaviVreme.run("2026-01-03 10:00:00", druga);
+  postaviVreme.run("2026-01-02 10:00:00", treca);
+
+  const r = await posalji("GET", "/prijave/moje", null, mila);
+  assert.deepEqual(r.telo.map((p) => p.id), [druga, treca, prva]);
+});
+
+test("US-04: „Moje prijave” se mogu filtrirati po statusu", async () => {
+  const [prva, druga] = milinePrijave;
+  db.prepare("UPDATE prijava SET status = 'U_OBRADI' WHERE id IN (?, ?)").run(prva, druga);
+
+  const uObradi = await posalji("GET", "/prijave/moje?status=U_OBRADI", null, mila);
+  assert.equal(uObradi.status, 200);
+  assert.deepEqual(uObradi.telo.map((p) => p.id), [druga, prva]);
+
+  const naCekanju = await posalji("GET", "/prijave/moje?status=NA_CEKANJU", null, mila);
+  assert.deepEqual(naCekanju.telo.map((p) => p.id), [milinePrijave[2]]);
+
+  const reseno = await posalji("GET", "/prijave/moje?status=RESENA", null, mila);
+  assert.deepEqual(reseno.telo, []);
+
+  const sve = await posalji("GET", "/prijave/moje?status=", null, mila);
+  assert.equal(sve.telo.length, 3);
+});
+
+test("US-04: nepoznat status u filteru se odbija (400)", async () => {
+  const r = await posalji("GET", "/prijave/moje?status=NEPOSTOJECI", null, mila);
+  assert.equal(r.status, 400);
+  assert.ok(r.telo.greska);
+});
+
+test("US-04: „Moje prijave” traže prijavu građanina (401 / 403)", async () => {
+  const bezTokena = await posalji("GET", "/prijave/moje");
+  assert.equal(bezTokena.status, 401);
+
+  const r = await posalji("GET", "/prijave/moje", null, sluzbenik);
+  assert.equal(r.status, 403);
+});
+
+test("US-04: građanin otvara svoju prijavu i vidi trenutni status i istoriju promena", async () => {
+  const id = milinePrijave[0];
+  const ja = db.prepare("SELECT id FROM korisnik WHERE korisnicko_ime = 'mila'").get();
+  // Simuliramo promenu statusa koju će raditi službenik (US-09)
+  db.prepare(
+    "INSERT INTO istorija_statusa (prijava_id, stari_status, novi_status, promenio_id, vreme) VALUES (?, 'NA_CEKANJU', 'U_OBRADI', ?, '2999-01-01 10:00:00')"
+  ).run(id, ja.id);
+
+  const r = await posalji("GET", `/prijave/${id}`, null, mila);
+  assert.equal(r.status, 200);
+  assert.equal(r.telo.id, id);
+  assert.equal(r.telo.naslov, "Prva prijava");
+  assert.equal(r.telo.status, "U_OBRADI");
+  assert.equal(r.telo.kategorija.id, kategorijaId);
+  assert.equal(r.telo.sluzba, null);
+  assert.equal(r.telo.istorija.length, 2);
+  assert.deepEqual(
+    r.telo.istorija.map((s) => [s.stariStatus, s.noviStatus]),
+    [[null, "NA_CEKANJU"], ["NA_CEKANJU", "U_OBRADI"]]
+  );
+  assert.ok(r.telo.istorija[0].vreme);
+});
+
+test("US-04: u detaljima se vidi nadležna služba kada je prijava dodeljena", async () => {
+  const sluzba = db.prepare("SELECT id, naziv FROM sluzba ORDER BY id LIMIT 1").get();
+  db.prepare("UPDATE prijava SET sluzba_id = ? WHERE id = ?").run(sluzba.id, lazinaPrijava);
+
+  const r = await posalji("GET", `/prijave/${lazinaPrijava}`, null, laza);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.telo.sluzba, { id: sluzba.id, naziv: sluzba.naziv });
+});
+
+test("US-04: građanin ne može da otvori tuđu prijavu (404)", async () => {
+  const r = await posalji("GET", `/prijave/${lazinaPrijava}`, null, mila);
+  assert.equal(r.status, 404);
+
+  const nepostojeca = await posalji("GET", "/prijave/999999", null, mila);
+  assert.equal(r.telo.greska, nepostojeca.telo.greska, "tuđa i nepostojeća prijava moraju izgledati isto");
+});
+
+test("US-04: neispravan broj prijave → 400, nepostojeća prijava → 404", async () => {
+  for (const id of ["abc", "1.5", "-1"]) {
+    const r = await posalji("GET", `/prijave/${id}`, null, mila);
+    assert.equal(r.status, 400, `id ${id}`);
+    assert.ok(r.telo.greska);
+  }
+
+  const r = await posalji("GET", "/prijave/999999", null, mila);
+  assert.equal(r.status, 404);
+  assert.ok(r.telo.greska);
+});
+
+test("US-04: detalji prijave traže prijavu, a službenik i admin za sada dobijaju 403", async () => {
+  const bezTokena = await posalji("GET", `/prijave/${lazinaPrijava}`);
+  assert.equal(bezTokena.status, 401);
+
+  for (const token of [sluzbenik, admin]) {
+    const r = await posalji("GET", `/prijave/${lazinaPrijava}`, null, token);
+    assert.equal(r.status, 403);
+    assert.ok(r.telo.greska);
+  }
+});

@@ -121,4 +121,97 @@ router.post("/", prijavljen, uloga("GRADJANIN"), (req, res) => {
   res.status(201).json({ id, status: "NA_CEKANJU" });
 });
 
+// ---------------------------------------------------------------------------
+// US-04: praćenje statusa prijave
+// ---------------------------------------------------------------------------
+
+const STATUSI = ["NA_CEKANJU", "PRIHVACENA", "U_OBRADI", "RESENA", "ODBIJENA"];
+
+// Zajednički deo upita za listu i detalje prijave
+const UPIT_PRIJAVE = `
+  SELECT p.id, p.naslov, p.opis, p.adresa, p.lat, p.lng, p.status, p.kreirana, p.izmenjena,
+         p.podnosilac_id, k.id AS kategorija_id, k.naziv AS kategorija_naziv,
+         s.id AS sluzba_id, s.naziv AS sluzba_naziv
+  FROM prijava p
+  JOIN kategorija k ON k.id = p.kategorija_id
+  LEFT JOIN sluzba s ON s.id = p.sluzba_id
+`;
+
+// Prijava u obliku koji šaljemo frontendu
+function javnaPrijava(p) {
+  return {
+    id: p.id,
+    naslov: p.naslov,
+    opis: p.opis,
+    kategorija: { id: p.kategorija_id, naziv: p.kategorija_naziv },
+    adresa: p.adresa,
+    lat: p.lat,
+    lng: p.lng,
+    status: p.status,
+    kreirana: p.kreirana,
+    izmenjena: p.izmenjena,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// US-04: GET /api/prijave/moje?status=NA_CEKANJU – prijave prijavljenog građanina
+// Odgovor: 200 [ { id, naslov, opis, kategorija, adresa, lat, lng, status, kreirana, izmenjena } ]
+// ---------------------------------------------------------------------------
+router.get("/moje", prijavljen, uloga("GRADJANIN"), (req, res) => {
+  const status = req.query.status;
+
+  // Prazan status (?status=) znači „sve”, kao opcija „Sve” u filteru na ekranu
+  if (status !== undefined && status !== "" && !STATUSI.includes(status)) {
+    return res.status(400).json({ greska: `Nepoznat status. Dozvoljeni: ${STATUSI.join(", ")}` });
+  }
+
+  // Kriterijum: građanin vidi samo svoje prijave, najnovije prve
+  const prijave = status
+    ? db
+        .prepare(`${UPIT_PRIJAVE} WHERE p.podnosilac_id = ? AND p.status = ? ORDER BY p.kreirana DESC, p.id DESC`)
+        .all(req.korisnik.id, status)
+    : db
+        .prepare(`${UPIT_PRIJAVE} WHERE p.podnosilac_id = ? ORDER BY p.kreirana DESC, p.id DESC`)
+        .all(req.korisnik.id);
+
+  res.json(prijave.map(javnaPrijava));
+});
+
+// ---------------------------------------------------------------------------
+// US-04: GET /api/prijave/:id – detalji prijave sa istorijom statusa
+// Odgovor: 200 { ...prijava, sluzba, istorija }  ili  400/403/404 { greska }
+// ---------------------------------------------------------------------------
+router.get("/:id", prijavljen, (req, res) => {
+  // Službenički pregled prijava dolazi u US-08
+  if (req.korisnik.uloga !== "GRADJANIN") {
+    return res.status(403).json({ greska: "Pregled pojedinačne prijave za službenike još nije dostupan" });
+  }
+
+  if (!/^\d+$/.test(req.params.id)) {
+    return res.status(400).json({ greska: "Neispravan broj prijave" });
+  }
+
+  const p = db.prepare(`${UPIT_PRIJAVE} WHERE p.id = ?`).get(Number(req.params.id));
+
+  // Kriterijum: građanin vidi samo svoju prijavu. Za tuđu vraćamo isti
+  // odgovor kao za nepostojeću – ne otkrivamo da ona postoji.
+  if (!p || p.podnosilac_id !== req.korisnik.id) {
+    return res.status(404).json({ greska: "Prijava ne postoji" });
+  }
+
+  // Kriterijum: građanin vidi sve promene statusa, od najstarije
+  const istorija = db
+    .prepare(
+      `SELECT stari_status AS stariStatus, novi_status AS noviStatus, vreme
+       FROM istorija_statusa WHERE prijava_id = ? ORDER BY vreme, id`
+    )
+    .all(p.id);
+
+  res.json({
+    ...javnaPrijava(p),
+    sluzba: p.sluzba_id ? { id: p.sluzba_id, naziv: p.sluzba_naziv } : null,
+    istorija,
+  });
+});
+
 export default router;
