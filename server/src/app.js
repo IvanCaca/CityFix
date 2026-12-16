@@ -29,7 +29,7 @@ app.get("/api/sluzbe", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) => {
 // US-01, US-16
 app.use("/api/auth", authRouter);
 
-// US-02, US-04 (kasnije i US-08, US-09, US-12)
+// US-02, US-04, US-08, US-09 (kasnije i US-12)
 app.use("/api/prijave", prijaveRouter);
 
 // Nepostojeća API ruta
