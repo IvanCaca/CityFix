@@ -18,7 +18,7 @@ cityfix/
 │   │   ├── app.js       registracija svih ruta
 │   │   ├── routes/
 │   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
-│   │   │   └── prijave.js   prijave problema (US-02, US-04, US-08)
+│   │   │   └── prijave.js   prijave problema (US-02, US-04, US-08, US-09, US-12)
 │   │   ├── middleware/
 │   │   │   └── auth.js      provera tokena i uloge
 │   │   └── db/
@@ -27,6 +27,7 @@ cityfix/
 │   │       ├── reset.js     brisanje i ponovno pravljenje baze
 │   │       └── index.js     konekcija ka bazi
 │   ├── test/            automatski testovi (npm test)
+│   ├── api.http         ručno testiranje API-ja (REST Client)
 │   └── data/            lokalna baza (ne ide na Git)
 └── CONTRIBUTING.md      pravila rada u timu
 ```
@@ -117,6 +118,8 @@ Tabele za kasnije priče (fotografija, komentar, glas, ocena, obaveštenje) doda
 | GET | `/api/prijave` | službenik, admin | US-08: pristigle prijave, najstarije prve (filteri `?status=&kategorijaId=&pretraga=`) |
 | GET | `/api/prijave/brojaci` | službenik, admin | US-08: brojevi za kartice (na čekanju, prihvaćene danas, u obradi) |
 | GET | `/api/prijave/:id` | građanin (samo svoja), službenik, admin | US-04, US-08: detalji prijave sa istorijom statusa |
+| PATCH | `/api/prijave/:id/status` | službenik, admin | US-09: promena statusa (uz razlog kod odbijanja) |
+| PATCH | `/api/prijave/:id/sluzba` | službenik, admin | US-12: dodela prijave nadležnoj službi |
 
 ### Registracija – `POST /api/auth/registracija`
 ```json
@@ -196,11 +199,12 @@ Samo SLUZBENIK i ADMIN. Brojevi za kartice na vrhu ekrana „Pristigle prijave�
 - `prihvaceneDanas` – koliko puta je danas (po UTC-u) neka prijava prebačena u `PRIHVACENA`, prema istoriji statusa.
 
 ### Detalji prijave – `GET /api/prijave/:id` (US-04, US-08)
-Građanin vidi samo svoju prijavu, a službenik i admin bilo koju. Otvaranje prijave **ne menja** njen status. Isti podaci kao u listi, plus nadležna služba i istorija statusa (od najstarije). Odgovor za građanina:
+Građanin vidi samo svoju prijavu, a službenik i admin bilo koju. Otvaranje prijave **ne menja** njen status. Isti podaci kao u listi, plus razlog odbijanja, nadležna služba (sa vremenom dodele) i istorija statusa (od najstarije). Odgovor za građanina:
 ```json
 {
   "id": 7, "naslov": "Rupa na kolovozu", "...": "...", "status": "U_OBRADI",
-  "sluzba": { "id": 1, "naziv": "JKP „Putevi”" },
+  "razlogOdbijanja": null,
+  "sluzba": { "id": 1, "naziv": "JKP „Putevi”", "dodeljena": "2026-12-17 11:45:00" },
   "istorija": [
     { "stariStatus": null, "noviStatus": "NA_CEKANJU", "vreme": "2026-12-16 09:15:02" },
     { "stariStatus": "NA_CEKANJU", "noviStatus": "U_OBRADI", "vreme": "2026-12-17 11:40:00" }
@@ -211,6 +215,7 @@ Službenik i admin dobijaju još i podnosioca, a uz svaku promenu statusa i ko j
 ```json
 {
   "id": 7, "naslov": "Rupa na kolovozu", "...": "...", "status": "PRIHVACENA",
+  "razlogOdbijanja": null,
   "sluzba": null,
   "podnosilac": { "id": 3, "ime": "Ana", "prezime": "Građanin" },
   "istorija": [
@@ -221,13 +226,49 @@ Službenik i admin dobijaju još i podnosioca, a uz svaku promenu statusa i ko j
   ]
 }
 ```
-- `sluzba` je `null` dok prijava nije dodeljena službi.
+- `sluzba` je `null` dok prijava nije dodeljena službi. U listama (`/moje`, `/prijave`) služba je i dalje samo `{ id, naziv }`.
+- `razlogOdbijanja` je tekst samo kad je status `ODBIJENA`, inače `null`.
 - `400` neispravan broj prijave, `404` prijava ne postoji (za građanina i kad je **tuđa**, sa istom porukom), `401`.
 
-Vremena (`kreirana`, `izmenjena`, `vreme`) su u UTC, u formatu `YYYY-MM-DD HH:MM:SS`. Za prikaz u lokalnom vremenu: `new Date(vreme.replace(" ", "T") + "Z")`.
+### Promena statusa – `PATCH /api/prijave/:id/status` (US-09)
+Samo SLUZBENIK i ADMIN. Dozvoljeni statusi: `NA_CEKANJU`, `PRIHVACENA`, `U_OBRADI`, `RESENA`, `ODBIJENA`.
+```json
+{ "status": "PRIHVACENA" }
+```
+```json
+{ "status": "ODBIJENA", "razlog": "Problem nije u nadležnosti komunalnih službi." }
+```
+- `200` – isti odgovor kao službenički `GET /api/prijave/:id` (već sa novim statusom i novim redom u istoriji).
+- `400 { "greska": "Proverite unete podatke", "polja": { "status": "..." } }` – status nije poslat ili nije dozvoljen.
+- `400 { "greska": "Proverite unete podatke", "polja": { "razlog": "..." } }` – kod `ODBIJENA` razlog je obavezan, 5–500 znakova (razmaci na početku i kraju se ne računaju).
+- `400 { "greska": "Prijava već ima taj status" }`, `400` neispravan broj prijave, `404` prijava ne postoji, `401`, `403` (građanin).
+
+Pravila: novi status, vreme izmene i red u istoriji (stari → novi status, ko je promenio) upisuju se zajedno. Za sve statuse osim `ODBIJENA` poslati razlog se ignoriše, a ranije upisan razlog se briše. Svaka promena u `PRIHVACENA` povećava brojač `prihvaceneDanas`.
+
+### Dodela službi – `PATCH /api/prijave/:id/sluzba` (US-12)
+Samo SLUZBENIK i ADMIN. `sluzbaId` je id iz `GET /api/sluzbe` (broj ili broj kao tekst):
+```json
+{ "sluzbaId": 2 }
+```
+- `200` – isti odgovor kao službenički `GET /api/prijave/:id`, sa `"sluzba": { "id": 2, "naziv": "JKP „Javna rasveta”", "dodeljena": "2026-12-17 11:45:00" }`.
+- `400 { "greska": "Proverite unete podatke", "polja": { "sluzbaId": "..." } }` – služba nije izabrana ili ne postoji.
+- `400 { "greska": "Odbijenoj prijavi ne može se dodeliti služba" }`, `400` neispravan broj prijave, `404` prijava ne postoji, `401`, `403` (građanin).
+
+Pravila: prijava se može ponovo dodeliti drugoj službi (tada se osvežava `dodeljena`). Ponovni izbor iste službe ne menja ništa. Dodela ne menja status prijave.
+
+Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`) su u UTC, u formatu `YYYY-MM-DD HH:MM:SS`. Za prikaz u lokalnom vremenu: `new Date(vreme.replace(" ", "T") + "Z")`.
 
 ### Za frontend
 - Token sačuvati (npr. u `localStorage`) i slati uz svaki zahtev: `Authorization: Bearer <token>`.
 - Posle prijave izabrati ekrane prema `korisnik.uloga`: `GRADJANIN` → Moje prijave, `SLUZBENIK` → Pristigle prijave, `ADMIN` → admin panel.
 - Pri učitavanju aplikacije pozvati `GET /api/auth/ja`. Ako vrati `401`, obrisati token i poslati korisnika na prijavu.
 - Greške uvek dolaze kao `{ "greska": "poruka" }`.
+
+## Ručno testiranje API-ja
+
+1. U VS Code-u instalirajte ekstenziju **REST Client** (autor Huachao Mao).
+2. U folderu `server` pokrenite `npm run dev` (posle `npm run db:seed`, da postoje test nalozi).
+3. Otvorite `server/api.http`.
+4. Kliknite **Send Request** iznad svakog zahteva, **redom odozgo nadole**. Tokeni i brojevi prijava se sami prenose iz prethodnih odgovora, a odgovor se otvara sa desne strane.
+
+Scenario prolazi kroz sve rute: registracija i prijava građanina → nova prijava → službenik pregleda, prihvata, dodeljuje službi i prebacuje u obradu → građanin vidi novi status i službu → odbijanje druge prijave sa razlogom.
