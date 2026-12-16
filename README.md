@@ -18,7 +18,7 @@ cityfix/
 │   │   ├── app.js       registracija svih ruta
 │   │   ├── routes/
 │   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
-│   │   │   └── prijave.js   prijave problema (US-02, US-04)
+│   │   │   └── prijave.js   prijave problema (US-02, US-04, US-08)
 │   │   ├── middleware/
 │   │   │   └── auth.js      provera tokena i uloge
 │   │   └── db/
@@ -114,7 +114,9 @@ Tabele za kasnije priče (fotografija, komentar, glas, ocena, obaveštenje) doda
 | GET | `/api/auth/ja` | prijavljeni | Podaci o prijavljenom korisniku |
 | POST | `/api/prijave` | građanin | US-02: prijava novog problema |
 | GET | `/api/prijave/moje` | građanin | US-04: moje prijave, najnovije prve (filter `?status=`) |
-| GET | `/api/prijave/:id` | građanin (samo svoja) | US-04: detalji prijave sa istorijom statusa |
+| GET | `/api/prijave` | službenik, admin | US-08: pristigle prijave, najstarije prve (filteri `?status=&kategorijaId=&pretraga=`) |
+| GET | `/api/prijave/brojaci` | službenik, admin | US-08: brojevi za kartice (na čekanju, prihvaćene danas, u obradi) |
+| GET | `/api/prijave/:id` | građanin (samo svoja), službenik, admin | US-04, US-08: detalji prijave sa istorijom statusa |
 
 ### Registracija – `POST /api/auth/registracija`
 ```json
@@ -163,8 +165,38 @@ Opcioni filter: `?status=NA_CEKANJU` (dozvoljeno: `NA_CEKANJU`, `PRIHVACENA`, `U
 ```
 - `400 { "greska": "Nepoznat status. Dozvoljeni: ..." }`, `401`, `403` (službenik ili admin)
 
-### Detalji prijave – `GET /api/prijave/:id` (US-04)
-Građanin vidi samo svoju prijavu. Isti podaci kao u listi, plus nadležna služba i istorija statusa (od najstarije):
+### Pristigle prijave – `GET /api/prijave` (US-08)
+Samo SLUZBENIK i ADMIN. Prijave svih građana, **najstarije prve** (redom kojim su stigle). Opcioni filteri se mogu kombinovati:
+- `status` – kao kod „Moje prijave”; prazno ili izostavljeno = svi statusi. Za ekran „nove prijave”: `?status=NA_CEKANJU`.
+- `kategorijaId` – id iz `GET /api/kategorije`; nepostojeći id daje praznu listu.
+- `pretraga` – traži u naslovu i adresi (velika/mala slova nisu bitna, radi i sa č, ć, š, ž, đ); `42` ili `#42` traži i prijavu broj 42. U URL-u `#` mora biti kodiran: `encodeURIComponent("#42")` → `%2342`.
+
+Primer: `GET /api/prijave?status=NA_CEKANJU&kategorijaId=1&pretraga=bulevar`
+```json
+[
+  {
+    "id": 7, "naslov": "Rupa na kolovozu", "opis": "Velika rupa ispred zgrade.",
+    "kategorija": { "id": 1, "naziv": "Oštećeni putevi i trotoari" },
+    "adresa": "Bulevar oslobođenja 10", "lat": null, "lng": null,
+    "status": "NA_CEKANJU", "kreirana": "2026-12-16 09:15:02", "izmenjena": "2026-12-16 09:15:02",
+    "podnosilac": { "id": 3, "ime": "Ana", "prezime": "Građanin" },
+    "sluzba": null
+  }
+]
+```
+- `400 { "greska": "Nepoznat status. Dozvoljeni: ..." }` ili `400 { "greska": "Neispravan broj kategorije" }`
+- `401`, `403` (građanin)
+
+### Brojači – `GET /api/prijave/brojaci` (US-08)
+Samo SLUZBENIK i ADMIN. Brojevi za kartice na vrhu ekrana „Pristigle prijave”:
+```json
+{ "naCekanju": 5, "prihvaceneDanas": 2, "uObradi": 3 }
+```
+- `naCekanju`, `uObradi` – koliko prijava trenutno ima taj status.
+- `prihvaceneDanas` – koliko puta je danas (po UTC-u) neka prijava prebačena u `PRIHVACENA`, prema istoriji statusa.
+
+### Detalji prijave – `GET /api/prijave/:id` (US-04, US-08)
+Građanin vidi samo svoju prijavu, a službenik i admin bilo koju. Otvaranje prijave **ne menja** njen status. Isti podaci kao u listi, plus nadležna služba i istorija statusa (od najstarije). Odgovor za građanina:
 ```json
 {
   "id": 7, "naslov": "Rupa na kolovozu", "...": "...", "status": "U_OBRADI",
@@ -175,8 +207,22 @@ Građanin vidi samo svoju prijavu. Isti podaci kao u listi, plus nadležna služ
   ]
 }
 ```
+Službenik i admin dobijaju još i podnosioca, a uz svaku promenu statusa i ko ju je napravio:
+```json
+{
+  "id": 7, "naslov": "Rupa na kolovozu", "...": "...", "status": "PRIHVACENA",
+  "sluzba": null,
+  "podnosilac": { "id": 3, "ime": "Ana", "prezime": "Građanin" },
+  "istorija": [
+    { "stariStatus": null, "noviStatus": "NA_CEKANJU", "vreme": "2026-12-16 09:15:02",
+      "promenio": { "ime": "Ana", "prezime": "Građanin", "uloga": "GRADJANIN" } },
+    { "stariStatus": "NA_CEKANJU", "noviStatus": "PRIHVACENA", "vreme": "2026-12-17 11:40:00",
+      "promenio": { "ime": "Marko", "prezime": "Službenik", "uloga": "SLUZBENIK" } }
+  ]
+}
+```
 - `sluzba` je `null` dok prijava nije dodeljena službi.
-- `400` neispravan broj prijave, `404` prijava ne postoji **ili je tuđa** (ista poruka), `401`, `403` službenik i admin (njihov pregled dolazi u US-08).
+- `400` neispravan broj prijave, `404` prijava ne postoji (za građanina i kad je **tuđa**, sa istom porukom), `401`.
 
 Vremena (`kreirana`, `izmenjena`, `vreme`) su u UTC, u formatu `YYYY-MM-DD HH:MM:SS`. Za prikaz u lokalnom vremenu: `new Date(vreme.replace(" ", "T") + "Z")`.
 

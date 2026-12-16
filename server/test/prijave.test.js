@@ -339,13 +339,14 @@ test("US-04: neispravan broj prijave → 400, nepostojeća prijava → 404", asy
   assert.ok(r.telo.greska);
 });
 
-test("US-04: detalji prijave traže prijavu, a službenik i admin za sada dobijaju 403", async () => {
+// Službenički pristup detaljima (US-08) proverava se u sluzbenik.test.js
+test("US-04: detalji prijave traže prijavu (401)", async () => {
   const bezTokena = await posalji("GET", `/prijave/${lazinaPrijava}`);
   assert.equal(bezTokena.status, 401);
+});
 
-  for (const token of [sluzbenik, admin]) {
-    const r = await posalji("GET", `/prijave/${lazinaPrijava}`, null, token);
-    assert.equal(r.status, 403);
-    assert.ok(r.telo.greska);
-  }
+test("US-04: građaninu se u detaljima ne prikazuju podaci samo za službenike", async () => {
+  const r = await posalji("GET", `/prijave/${lazinaPrijava}`, null, laza);
+  assert.equal(r.telo.podnosilac, undefined);
+  assert.equal(r.telo.istorija[0].promenio, undefined);
 });

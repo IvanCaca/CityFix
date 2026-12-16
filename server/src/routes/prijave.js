@@ -1,4 +1,5 @@
-// US-02 Prijavljivanje problema i US-04 Praćenje statusa prijave
+// US-02 Prijavljivanje problema, US-04 Praćenje statusa prijave
+// i US-08 Pregled pristiglih prijava
 import { Router } from "express";
 import { db, transakcija } from "../db/index.js";
 import { prijavljen, uloga } from "../middleware/auth.js";
@@ -130,12 +131,20 @@ const STATUSI = ["NA_CEKANJU", "PRIHVACENA", "U_OBRADI", "RESENA", "ODBIJENA"];
 // Zajednički deo upita za listu i detalje prijave
 const UPIT_PRIJAVE = `
   SELECT p.id, p.naslov, p.opis, p.adresa, p.lat, p.lng, p.status, p.kreirana, p.izmenjena,
-         p.podnosilac_id, k.id AS kategorija_id, k.naziv AS kategorija_naziv,
+         p.podnosilac_id, u.ime AS podnosilac_ime, u.prezime AS podnosilac_prezime,
+         k.id AS kategorija_id, k.naziv AS kategorija_naziv,
          s.id AS sluzba_id, s.naziv AS sluzba_naziv
   FROM prijava p
+  JOIN korisnik u ON u.id = p.podnosilac_id
   JOIN kategorija k ON k.id = p.kategorija_id
   LEFT JOIN sluzba s ON s.id = p.sluzba_id
 `;
+
+// Ugrađeni LOWER i LIKE u SQLite-u menjaju samo engleska slova (Č i č nisu isto),
+// pa za pretragu koristimo JavaScript, koji ispravno radi i sa č, ć, š, ž, đ.
+db.function("mala_slova", { deterministic: true }, (tekst) =>
+  tekst === null ? null : String(tekst).toLocaleLowerCase("sr")
+);
 
 // Prijava u obliku koji šaljemo frontendu
 function javnaPrijava(p) {
@@ -153,6 +162,97 @@ function javnaPrijava(p) {
   };
 }
 
+// Podaci koje vidi samo službenik i admin: ko je podneo prijavu i kojoj je službi dodeljena
+function podnosilac(p) {
+  return { id: p.podnosilac_id, ime: p.podnosilac_ime, prezime: p.podnosilac_prezime };
+}
+
+function sluzba(p) {
+  return p.sluzba_id ? { id: p.sluzba_id, naziv: p.sluzba_naziv } : null;
+}
+
+function nepoznatStatus(status) {
+  return status !== undefined && status !== "" && !STATUSI.includes(status);
+}
+
+const PORUKA_NEPOZNAT_STATUS = `Nepoznat status. Dozvoljeni: ${STATUSI.join(", ")}`;
+
+// ---------------------------------------------------------------------------
+// US-08: GET /api/prijave?status=&kategorijaId=&pretraga= – ekran „Pristigle prijave”
+// Odgovor: 200 [ { ...prijava, podnosilac, sluzba } ], najstarije prve
+// ---------------------------------------------------------------------------
+router.get("/", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) => {
+  const status = req.query.status;
+  const kategorijaId = req.query.kategorijaId;
+  const pretraga = String(req.query.pretraga ?? "").trim();
+
+  if (nepoznatStatus(status)) {
+    return res.status(400).json({ greska: PORUKA_NEPOZNAT_STATUS });
+  }
+  if (poslato(kategorijaId) && !/^\d+$/.test(kategorijaId)) {
+    return res.status(400).json({ greska: "Neispravan broj kategorije" });
+  }
+
+  // Uslovi se dodaju samo za filtere koji su poslati
+  const uslovi = [];
+  const parametri = [];
+
+  if (status) {
+    uslovi.push("p.status = ?");
+    parametri.push(status);
+  }
+  if (poslato(kategorijaId)) {
+    uslovi.push("p.kategorija_id = ?");
+    parametri.push(Number(kategorijaId));
+  }
+  if (pretraga) {
+    // Pretraga u naslovu i adresi bez obzira na velika i mala slova;
+    // „42” ili „#42” traži i prijavu broj 42
+    const trazeno = pretraga.toLocaleLowerCase("sr");
+    const deloviPretrage = [
+      "instr(mala_slova(p.naslov), ?) > 0",
+      "instr(mala_slova(COALESCE(p.adresa, '')), ?) > 0",
+    ];
+    parametri.push(trazeno, trazeno);
+    const broj = pretraga.match(/^#?(\d+)$/);
+    if (broj) {
+      deloviPretrage.push("p.id = ?");
+      parametri.push(Number(broj[1]));
+    }
+    uslovi.push(`(${deloviPretrage.join(" OR ")})`);
+  }
+
+  const where = uslovi.length > 0 ? `WHERE ${uslovi.join(" AND ")}` : "";
+
+  // Kriterijum: službenik vidi prijave koje čekaju proveru – redom kojim su stigle
+  const prijave = db
+    .prepare(`${UPIT_PRIJAVE} ${where} ORDER BY p.kreirana ASC, p.id ASC`)
+    .all(...parametri);
+
+  res.json(prijave.map((p) => ({ ...javnaPrijava(p), podnosilac: podnosilac(p), sluzba: sluzba(p) })));
+});
+
+// ---------------------------------------------------------------------------
+// US-08: GET /api/prijave/brojaci – brojevi za kartice na vrhu ekrana
+// Odgovor: 200 { naCekanju, prihvaceneDanas, uObradi }
+// ---------------------------------------------------------------------------
+router.get("/brojaci", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) => {
+  const poStatusu = db.prepare("SELECT COUNT(*) AS n FROM prijava WHERE status = ?");
+  // Vremena u bazi su u UTC (datetime('now')), pa je i „danas” po UTC-u
+  const prihvaceneDanas = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM istorija_statusa
+       WHERE novi_status = 'PRIHVACENA' AND date(vreme) = date('now')`
+    )
+    .get().n;
+
+  res.json({
+    naCekanju: poStatusu.get("NA_CEKANJU").n,
+    prihvaceneDanas,
+    uObradi: poStatusu.get("U_OBRADI").n,
+  });
+});
+
 // ---------------------------------------------------------------------------
 // US-04: GET /api/prijave/moje?status=NA_CEKANJU – prijave prijavljenog građanina
 // Odgovor: 200 [ { id, naslov, opis, kategorija, adresa, lat, lng, status, kreirana, izmenjena } ]
@@ -161,8 +261,8 @@ router.get("/moje", prijavljen, uloga("GRADJANIN"), (req, res) => {
   const status = req.query.status;
 
   // Prazan status (?status=) znači „sve”, kao opcija „Sve” u filteru na ekranu
-  if (status !== undefined && status !== "" && !STATUSI.includes(status)) {
-    return res.status(400).json({ greska: `Nepoznat status. Dozvoljeni: ${STATUSI.join(", ")}` });
+  if (nepoznatStatus(status)) {
+    return res.status(400).json({ greska: PORUKA_NEPOZNAT_STATUS });
   }
 
   // Kriterijum: građanin vidi samo svoje prijave, najnovije prve
@@ -178,39 +278,56 @@ router.get("/moje", prijavljen, uloga("GRADJANIN"), (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// US-04: GET /api/prijave/:id – detalji prijave sa istorijom statusa
-// Odgovor: 200 { ...prijava, sluzba, istorija }  ili  400/403/404 { greska }
+// US-04, US-08: GET /api/prijave/:id – detalji prijave sa istorijom statusa
+// Građanin: samo svoja prijava.  Službenik i admin: bilo koja prijava,
+// uz podatke o podnosiocu i o tome ko je menjao status.
+// Odgovor: 200 { ...prijava, sluzba, istorija [, podnosilac] }  ili  400/404 { greska }
+// Kriterijum US-08: pregled ne menja ništa u bazi – ovde su samo SELECT upiti.
 // ---------------------------------------------------------------------------
 router.get("/:id", prijavljen, (req, res) => {
-  // Službenički pregled prijava dolazi u US-08
-  if (req.korisnik.uloga !== "GRADJANIN") {
-    return res.status(403).json({ greska: "Pregled pojedinačne prijave za službenike još nije dostupan" });
-  }
-
   if (!/^\d+$/.test(req.params.id)) {
     return res.status(400).json({ greska: "Neispravan broj prijave" });
   }
 
   const p = db.prepare(`${UPIT_PRIJAVE} WHERE p.id = ?`).get(Number(req.params.id));
+  const gradjanin = req.korisnik.uloga === "GRADJANIN";
 
-  // Kriterijum: građanin vidi samo svoju prijavu. Za tuđu vraćamo isti
+  // Kriterijum US-04: građanin vidi samo svoju prijavu. Za tuđu vraćamo isti
   // odgovor kao za nepostojeću – ne otkrivamo da ona postoji.
-  if (!p || p.podnosilac_id !== req.korisnik.id) {
+  if (!p || (gradjanin && p.podnosilac_id !== req.korisnik.id)) {
     return res.status(404).json({ greska: "Prijava ne postoji" });
   }
 
-  // Kriterijum: građanin vidi sve promene statusa, od najstarije
+  // Kriterijum: vide se sve promene statusa, od najstarije
   const istorija = db
     .prepare(
-      `SELECT stari_status AS stariStatus, novi_status AS noviStatus, vreme
-       FROM istorija_statusa WHERE prijava_id = ? ORDER BY vreme, id`
+      `SELECT i.stari_status, i.novi_status, i.vreme,
+              k.ime AS promenio_ime, k.prezime AS promenio_prezime, k.uloga AS promenio_uloga
+       FROM istorija_statusa i
+       JOIN korisnik k ON k.id = i.promenio_id
+       WHERE i.prijava_id = ? ORDER BY i.vreme, i.id`
     )
     .all(p.id);
 
+  if (gradjanin) {
+    return res.json({
+      ...javnaPrijava(p),
+      sluzba: sluzba(p),
+      istorija: istorija.map((s) => ({ stariStatus: s.stari_status, noviStatus: s.novi_status, vreme: s.vreme })),
+    });
+  }
+
+  // Kriterijum US-08: službenik vidi opis, kategoriju, lokaciju i podnosioca
   res.json({
     ...javnaPrijava(p),
-    sluzba: p.sluzba_id ? { id: p.sluzba_id, naziv: p.sluzba_naziv } : null,
-    istorija,
+    sluzba: sluzba(p),
+    podnosilac: podnosilac(p),
+    istorija: istorija.map((s) => ({
+      stariStatus: s.stari_status,
+      noviStatus: s.novi_status,
+      vreme: s.vreme,
+      promenio: { ime: s.promenio_ime, prezime: s.promenio_prezime, uloga: s.promenio_uloga },
+    })),
   });
 });
 
