@@ -15,12 +15,33 @@ const prijave = [
   lat: adresa ? null : 46.1, lng: adresa ? null : 19.66,
 }));
 
+// Promene žive samo u memoriji ove stranice, do ponovnog učitavanja.
+const prihvatanja = [];
+
+export async function simulirajPromenu(id, telo, scenario) {
+  await new Promise(resolve => setTimeout(resolve, scenario === 'sporo' ? 3000 : 450));
+  if (scenario === 'izmena') throw new Error('Simulirana greška servera. Status je ostao isti.');
+  const indeks = prijave.findIndex(p => p.id === id);
+  if (indeks < 0) throw new Error('Probna prijava nije pronađena.');
+  const izmenjena = new Date().toISOString();
+  prijave[indeks] = {
+    ...prijave[indeks], status: telo.status, razlogOdbijanja: telo.razlog ?? null, izmenjena,
+  };
+  if (telo.status === 'PRIHVACENA') prihvatanja.push(izmenjena.slice(0, 10));
+  return prijave[indeks];
+}
+
 export function probniOdgovor(putanja, scenario) {
   const [ruta, upit] = putanja.split('?');
   const lista = scenario === 'prazno' ? [] : prijave;
   if (ruta === '/api/kategorije') return kategorije;
   if (ruta === '/api/prijave/brojaci') {
-    return { naCekanju: lista.length ? 3 : 0, prihvaceneDanas: 0, uObradi: lista.length ? 1 : 0 };
+    const danas = new Date().toISOString().slice(0, 10);
+    return {
+      naCekanju: lista.filter(p => p.status === 'NA_CEKANJU').length,
+      prihvaceneDanas: lista.length ? prihvatanja.filter(d => d === danas).length : 0,
+      uObradi: lista.filter(p => p.status === 'U_OBRADI').length,
+    };
   }
   if (ruta !== '/api/prijave') {
     if (scenario === 'detalji') throw new Error('Probna greška pri otvaranju detalja.');

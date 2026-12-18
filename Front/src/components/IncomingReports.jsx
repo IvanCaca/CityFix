@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { procitaj, proveriOdgovor, putanjaListe } from './incomingApi';
+import { procitaj, proveriOdgovor, putanjaListe, pripremiPromenu, promeniStatus } from './incomingApi';
 import { pretraziPristigle } from './reportSearch';
 import './IncomingReports.css';
 
@@ -57,10 +57,104 @@ function Greska({ tekst, ponovi }) {
   return <div className="ir-message" role="alert">{tekst} <button onClick={ponovi}>Pokušaj ponovo</button></div>;
 }
 
-function Detalji({ id, izvor, zatvori }) {
+function vremeIzmene(vreme) {
+  // SQLite datetime('now') vraća UTC bez oznake zone.
+  const datum = new Date(vreme.includes('T') ? vreme : vreme.replace(' ', 'T') + 'Z');
+  return datum.toLocaleString('sr-Latn-RS');
+}
+
+function PromenaStatusa({ prijava, izvor, salje, setSalje, primeni }) {
+  const odbijanje = useRef(null);
+  const [novi, setNovi] = useState('');
+  const [razlog, setRazlog] = useState('');
+  const [greska, setGreska] = useState('');
+  const [poruka, setPoruka] = useState('');
+
+  function otkazi() {
+    odbijanje.current.close();
+    setNovi('');
+    setRazlog('');
+    setGreska('');
+  }
+
+  async function potvrdi(event) {
+    event.preventDefault();
+    if (salje) return;
+    setGreska('');
+    setPoruka('');
+    try {
+      const telo = pripremiPromenu(prijava.status, novi, razlog);
+      setSalje(true);
+      let rezultat;
+      if (import.meta.env.DEV && izvor.pregled) {
+        const { simulirajPromenu } = await import('./incomingDevelopment');
+        rezultat = await simulirajPromenu(prijava.id, telo, izvor.scenario);
+      } else {
+        rezultat = await promeniStatus(prijava.id, telo, izvor.sesija);
+      }
+      otkazi();
+      primeni(rezultat);
+      const uvod = izvor.pregled ? 'Simulacija bez čuvanja na serveru' : 'Status je promenjen';
+      setPoruka(uvod + ' · ' + statusi[rezultat.status] + ' · ' + vremeIzmene(rezultat.izmenjena));
+    } catch (err) {
+      setGreska(err instanceof TypeError ? 'Proverite vezu i osvežite listu pre novog pokušaja.' : err.message);
+    } finally {
+      setSalje(false);
+    }
+  }
+
+  return (
+    <section className="ir-change">
+      <h3>Promena statusa</h3>
+      {izvor.pregled && <small>Simulacija · Promene važe samo do ponovnog učitavanja stranice.</small>}
+      <label>Novi status
+        <select disabled={salje} value={novi} onChange={e => {
+          setNovi(e.target.value);
+          setGreska('');
+          setPoruka('');
+        }}>
+          <option value="">Izaberite status</option>
+          {Object.entries(statusi).map(([kod, naziv]) => (
+            <option key={kod} value={kod} disabled={prijava.status === kod}>{naziv}</option>
+          ))}
+        </select>
+      </label>
+      <button className="ir-confirm" disabled={!novi || salje}
+        onClick={novi === 'ODBIJENA' ? () => odbijanje.current.showModal() : potvrdi}>
+        {salje ? 'Promena u toku…' : novi === 'ODBIJENA' ? 'Unesi razlog odbijanja' : 'Potvrdi promenu'}
+      </button>
+      {poruka && <p role="status">{poruka}</p>}
+      {greska && novi !== 'ODBIJENA' && <p role="alert">{greska}</p>}
+      <dialog ref={odbijanje} aria-labelledby="ir-reject-title" onCancel={e => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!salje) otkazi();
+      }}>
+        <form onSubmit={potvrdi}>
+          <h3 id="ir-reject-title">Odbijanje prijave #{prijava.id}</h3>
+          {izvor.pregled && <small>Simulacija bez slanja na server</small>}
+          <label>Razlog odbijanja (5–500 znakova)
+            <textarea rows={5} aria-required="true" value={razlog} disabled={salje}
+              onChange={e => { setRazlog(e.target.value); setGreska(''); }} />
+          </label>
+          {greska && <p role="alert">{greska}</p>}
+          <div className="ir-row">
+            <button type="button" disabled={salje} onClick={otkazi}>Otkaži</button>
+            <button className="ir-confirm" disabled={salje}>{salje ? 'Promena u toku…' : 'Potvrdi odbijanje'}</button>
+          </div>
+        </form>
+      </dialog>
+    </section>
+  );
+}
+
+function Detalji({ id, izvor, zatvori, osvezi }) {
   const dijalog = useRef(null);
   const [pokusaj, setPokusaj] = useState(0);
-  const { podaci: p, greska } = usePodaci('/api/prijave/' + id, izvor, pokusaj);
+  const [salje, setSalje] = useState(false);
+  const [izmena, setIzmena] = useState(null);
+  const { podaci, greska } = usePodaci('/api/prijave/' + id, izvor, pokusaj);
+  const p = izmena ?? podaci;
   // PR #3 još ne vraća fotografiju. Naziv polja se podešava tek po potvrdi ugovora.
   const fotoPolje = import.meta.env.VITE_US08_FOTO_POLJE;
   const fotografija = fotoPolje && p?.[fotoPolje];
@@ -70,10 +164,13 @@ function Detalji({ id, izvor, zatvori }) {
     return () => element.close();
   }, []);
   return (
-    <dialog ref={dijalog} aria-labelledby="ir-title" onCancel={zatvori}>
+    <dialog ref={dijalog} aria-labelledby="ir-title" onCancel={e => {
+      e.preventDefault();
+      if (!salje) zatvori();
+    }}>
       <div className="ir-row">
         <strong id="ir-title">Detalji prijave #{id}</strong>
-        <button onClick={zatvori}>Zatvori</button>
+        <button onClick={zatvori} disabled={salje}>Zatvori</button>
       </div>
       {izvor.pregled && <small>Probni podaci</small>}
       {greska && <Greska tekst={greska} ponovi={() => setPokusaj(pokusaj + 1)} />}
@@ -83,6 +180,8 @@ function Detalji({ id, izvor, zatvori }) {
         <Status kod={p.status} />
         <dl>
           <dt>Datum prijave</dt><dd>{datum(p)}</dd>
+          {p.izmenjena && <><dt>Poslednja izmena</dt><dd>{vremeIzmene(p.izmenjena)}</dd></>}
+          {p.razlogOdbijanja && <><dt>Razlog odbijanja</dt><dd>{p.razlogOdbijanja}</dd></>}
           <dt>Kategorija</dt><dd>{p.kategorija.naziv}</dd>
           <dt>Lokacija</dt><dd>{lokacija(p)}</dd>
           <dt>Opis problema</dt><dd>{p.opis}</dd>
@@ -91,6 +190,8 @@ function Detalji({ id, izvor, zatvori }) {
           <img src={fotografija} alt="Fotografija prijavljenog problema"
             referrerPolicy="no-referrer" onError={e => { e.currentTarget.hidden = true; }} />
         )}
+        <PromenaStatusa prijava={p} izvor={izvor} salje={salje} setSalje={setSalje}
+          primeni={rezultat => { setIzmena(rezultat); osvezi(); }} />
       </>}
     </dialog>
   );
@@ -167,7 +268,7 @@ export default function IncomingReports(izvor) {
         {kategorije.greska && <Greska tekst={'Kategorije: ' + kategorije.greska} ponovi={osvezi} />}
         <p className="ir-count">Najstarije prvo {lista.podaci && '· Broj prijava: ' + lista.podaci.length}</p>
         <Lista rezultat={lista} otvori={otvori} ponovi={osvezi} />
-        {id !== null && <Detalji id={id} izvor={izvor} zatvori={() => otvori(null)} />}
+        {id !== null && <Detalji id={id} izvor={izvor} osvezi={osvezi} zatvori={() => otvori(null)} />}
       </main>
     </div>
   );
