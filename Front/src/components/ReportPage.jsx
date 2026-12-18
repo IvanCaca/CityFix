@@ -18,7 +18,7 @@ function proveri(podaci) {
   return greske;
 }
 
-export default function ReportPage({ pregled, naPrijavu }) {
+export default function ReportPage({ pregled, naPrijavu, mojePrijave }) {
   const formaRef = useRef(null);
   const [kategorije, setKategorije] = useState(pregled ? probneKategorije : []);
   const [greskaKategorija, setGreskaKategorija] = useState('');
@@ -117,7 +117,8 @@ export default function ReportPage({ pregled, naPrijavu }) {
         <div className="cf-report__bar">
           <strong className="cf-report__brand"><Ikona ime="pin" />CityFix</strong>
           <nav aria-label="Glavna navigacija">
-            <button disabled title="Pregled prijava još nije dostupan"><Ikona ime="lista" />Moje prijave</button>
+            <button disabled={!mojePrijave || salje} onClick={mojePrijave}
+              title={pregled ? 'Razvojni pregled je na ?us04' : undefined}><Ikona ime="lista" />Moje prijave</button>
             <button disabled title="Mapa još nije dostupna"><Ikona ime="mapa" />Mapa</button>
             <button disabled title="Obaveštenja još nisu dostupna"><Ikona ime="zvono" />Obaveštenja</button>
           </nav>
@@ -133,6 +134,7 @@ export default function ReportPage({ pregled, naPrijavu }) {
           <Ikona ime="nazad" /><span>Nazad na prijavu na sistem</span>
         </button>
         <h1>Nova prijava</h1>
+        {mojePrijave && <button className="cf-report__mobile-list" onClick={mojePrijave} disabled={salje}>Moje prijave</button>}
         <p className="cf-report__intro">Polja označena zvezdicom (*) su obavezna.</p>
         {pregled && <p className="cf-report__preview">Razvojni pregled · Probne kategorije, bez slanja i čuvanja.</p>}
         <form ref={formaRef} noValidate onSubmit={posalji} onChange={izmeni}>

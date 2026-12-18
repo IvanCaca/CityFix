@@ -103,7 +103,9 @@
   .cf-report nav button { padding: 6px; }
   .cf-report__user { display: none; }
 }
+.cf-report .cf-report__mobile-list { display: none; }
 @media (max-width: 800px) {
+  .cf-report .cf-report__mobile-list { display: flex; color: var(--blue); margin-left: auto; }
   .cf-report header, .cf-report__intro, .cf-report__back span,
   .cf-report__details h2, .cf-report .cf-report__cancel { display: none; }
   .cf-report main { padding: 0 16px 24px; position: relative; }
