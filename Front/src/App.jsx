@@ -1,20 +1,22 @@
 
 import { useState } from 'react';
 import AuthPage from './components/AuthPage';
+import ReportPage from './components/ReportPage';
 
 function App() {
   const [prijavljen, setPrijavljen] = useState(null);
 
-  if (prijavljen) {
-    return (
-      <div style={{ padding: '40px' }}>
-        <h1>Dobro došli u CityFix!</h1>
-        <p>Uspešno ste se prijavili.</p>
+  const pregled = import.meta.env.DEV && new URLSearchParams(window.location.search).has('us02');
 
-        <button onClick={() => setPrijavljen(null)}>
-          Nazad na prijavu
-        </button>
-      </div>
+  if (prijavljen || pregled) {
+    return (
+      <ReportPage
+        pregled={pregled}
+        naPrijavu={() => {
+          if (pregled) window.location.replace(window.location.pathname);
+          else setPrijavljen(null);
+        }}
+      />
     );
   }
 
