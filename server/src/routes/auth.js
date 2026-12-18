@@ -9,6 +9,9 @@ const router = Router();
 const EMAIL_FORMAT = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const KORISNICKO_IME_FORMAT = /^[a-zA-Z0-9._-]{3,30}$/;
 const MIN_DUZINA_LOZINKE = 8;
+const MAX_DUZINA_LOZINKE = 64;
+const MAX_DUZINA_IMENA = 50; // važi i za prezime
+const MAX_DUZINA_EMAILA = 254;
 
 // Podaci o korisniku koje šaljemo frontendu (bez lozinke)
 function javniPodaci(k) {
@@ -38,15 +41,27 @@ router.post("/registracija", (req, res) => {
   // `polja` kaže frontendu ispod kog polja da prikaže poruku.
   const polja = {};
   if (!ime) polja.ime = "Ime je obavezno";
+  else if (ime.length > MAX_DUZINA_IMENA)
+    polja.ime = `Ime može imati najviše ${MAX_DUZINA_IMENA} znakova`;
   if (!prezime) polja.prezime = "Prezime je obavezno";
+  else if (prezime.length > MAX_DUZINA_IMENA)
+    polja.prezime = `Prezime može imati najviše ${MAX_DUZINA_IMENA} znakova`;
   if (!korisnickoIme) polja.korisnickoIme = "Korisničko ime je obavezno";
   else if (!KORISNICKO_IME_FORMAT.test(korisnickoIme))
-    polja.korisnickoIme = "Korisničko ime mora imati 3–30 znakova (slova, brojevi, . _ -)";
+    polja.korisnickoIme =
+      "Korisničko ime mora imati 3–30 znakova: slova a–z i A–Z, brojevi i . _ - " +
+      "(slova č, ć, š, ž, đ i razmak nisu dozvoljeni)";
   if (!email) polja.email = "E-mail je obavezan";
+  else if (email.length > MAX_DUZINA_EMAILA)
+    polja.email = `E-mail može imati najviše ${MAX_DUZINA_EMAILA} znaka`;
   else if (!EMAIL_FORMAT.test(email)) polja.email = "E-mail adresa nije ispravna";
+  // Lozinka se ne trimuje (razmaci su deo lozinke), ali ne sme biti samo od razmaka
   if (!lozinka) polja.lozinka = "Lozinka je obavezna";
+  else if (!lozinka.trim()) polja.lozinka = "Lozinka ne sme da se sastoji samo od razmaka";
   else if (lozinka.length < MIN_DUZINA_LOZINKE)
     polja.lozinka = `Lozinka mora imati najmanje ${MIN_DUZINA_LOZINKE} znakova`;
+  else if (lozinka.length > MAX_DUZINA_LOZINKE)
+    polja.lozinka = `Lozinka može imati najviše ${MAX_DUZINA_LOZINKE} znaka`;
 
   if (Object.keys(polja).length > 0) {
     return res.status(400).json({ greska: "Proverite unete podatke", polja });
@@ -90,6 +105,11 @@ router.post("/prijava", (req, res) => {
 
   if (!korisnickoIme || !lozinka) {
     return res.status(400).json({ greska: "Unesite korisničko ime i lozinku" });
+  }
+
+  // Lozinka duža od dozvoljene ne može biti ispravna – odbijamo je odmah, bez bcrypt poređenja
+  if (lozinka.length > MAX_DUZINA_LOZINKE) {
+    return res.status(401).json({ greska: "Pogrešno korisničko ime ili lozinka" });
   }
 
   const korisnik = db.prepare("SELECT * FROM korisnik WHERE korisnicko_ime = ?").get(korisnickoIme);
