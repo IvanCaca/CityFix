@@ -17,7 +17,8 @@ cityfix/
 │   │   ├── index.js     pokreće server
 │   │   ├── app.js       registracija svih ruta
 │   │   ├── routes/
-│   │   │   └── auth.js      registracija i prijava (US-01, US-16)
+│   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
+│   │   │   └── prijave.js   prijave problema (US-02, US-04)
 │   │   ├── middleware/
 │   │   │   └── auth.js      provera tokena i uloge
 │   │   └── db/
@@ -111,6 +112,9 @@ Tabele za kasnije priče (fotografija, komentar, glas, ocena, obaveštenje) doda
 | POST | `/api/auth/registracija` | svi | US-01: nalog građanina |
 | POST | `/api/auth/prijava` | svi | US-16: vraća token i podatke o korisniku |
 | GET | `/api/auth/ja` | prijavljeni | Podaci o prijavljenom korisniku |
+| POST | `/api/prijave` | građanin | US-02: prijava novog problema |
+| GET | `/api/prijave/moje` | građanin | US-04: moje prijave, najnovije prve (filter `?status=`) |
+| GET | `/api/prijave/:id` | građanin (samo svoja) | US-04: detalji prijave sa istorijom statusa |
 
 ### Registracija – `POST /api/auth/registracija`
 ```json
@@ -129,6 +133,52 @@ Pravila: sva polja obavezna, korisničko ime 3–30 znakova (slova, brojevi, `. 
 - `200 { "token": "...", "korisnik": { "id", "ime", "prezime", "korisnickoIme", "uloga" } }`
 - `401 { "greska": "Pogrešno korisničko ime ili lozinka" }`
 - `403 { "greska": "Nalog je deaktiviran..." }`
+
+### Nova prijava problema – `POST /api/prijave` (US-02)
+Samo uloga GRADJANIN. Lokacija je adresa, tačka na mapi (`lat` i `lng`) ili oboje:
+```json
+{ "naslov": "Rupa na kolovozu", "opis": "Velika rupa ispred zgrade.", "kategorijaId": 1, "adresa": "Bulevar oslobođenja 10" }
+```
+```json
+{ "naslov": "Rupa na kolovozu", "opis": "Velika rupa ispred zgrade.", "kategorijaId": 1, "lat": 45.2671, "lng": 19.8335 }
+```
+- `201 { "id": 7, "status": "NA_CEKANJU" }` – uspešno
+- `400 { "greska": "Proverite unete podatke", "polja": { "naslov": "...", "lokacija": "Unesite adresu ili označite lokaciju na mapi" } }`
+- `401` (nije prijavljen), `403` (službenik ili admin)
+
+Pravila: naslov 3–100 znakova, opis obavezan (do 2000), kategorija iz `GET /api/kategorije` (`kategorijaId` može biti broj ili broj kao tekst), adresa do 200 znakova, `lat` i `lng` se šalju **kao brojevi** (ne tekst), `lat` od -90 do 90, `lng` od -180 do 180. Moguća polja u `polja`: `naslov`, `opis`, `kategorijaId`, `adresa`, `lat`, `lng`, `lokacija`.
+
+### Moje prijave – `GET /api/prijave/moje` (US-04)
+Samo uloga GRADJANIN. Vraća samo prijave prijavljenog korisnika, najnovije prve.
+Opcioni filter: `?status=NA_CEKANJU` (dozvoljeno: `NA_CEKANJU`, `PRIHVACENA`, `U_OBRADI`, `RESENA`, `ODBIJENA`; prazno `?status=` = sve).
+```json
+[
+  {
+    "id": 7, "naslov": "Rupa na kolovozu", "opis": "Velika rupa ispred zgrade.",
+    "kategorija": { "id": 1, "naziv": "Oštećeni putevi i trotoari" },
+    "adresa": "Bulevar oslobođenja 10", "lat": null, "lng": null,
+    "status": "NA_CEKANJU", "kreirana": "2026-12-16 09:15:02", "izmenjena": "2026-12-16 09:15:02"
+  }
+]
+```
+- `400 { "greska": "Nepoznat status. Dozvoljeni: ..." }`, `401`, `403` (službenik ili admin)
+
+### Detalji prijave – `GET /api/prijave/:id` (US-04)
+Građanin vidi samo svoju prijavu. Isti podaci kao u listi, plus nadležna služba i istorija statusa (od najstarije):
+```json
+{
+  "id": 7, "naslov": "Rupa na kolovozu", "...": "...", "status": "U_OBRADI",
+  "sluzba": { "id": 1, "naziv": "JKP „Putevi”" },
+  "istorija": [
+    { "stariStatus": null, "noviStatus": "NA_CEKANJU", "vreme": "2026-12-16 09:15:02" },
+    { "stariStatus": "NA_CEKANJU", "noviStatus": "U_OBRADI", "vreme": "2026-12-17 11:40:00" }
+  ]
+}
+```
+- `sluzba` je `null` dok prijava nije dodeljena službi.
+- `400` neispravan broj prijave, `404` prijava ne postoji **ili je tuđa** (ista poruka), `401`, `403` službenik i admin (njihov pregled dolazi u US-08).
+
+Vremena (`kreirana`, `izmenjena`, `vreme`) su u UTC, u formatu `YYYY-MM-DD HH:MM:SS`. Za prikaz u lokalnom vremenu: `new Date(vreme.replace(" ", "T") + "Z")`.
 
 ### Za frontend
 - Token sačuvati (npr. u `localStorage`) i slati uz svaki zahtev: `Authorization: Bearer <token>`.

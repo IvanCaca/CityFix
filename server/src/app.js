@@ -4,6 +4,7 @@ import "dotenv/config";
 import express from "express";
 import { db } from "./db/index.js";
 import authRouter from "./routes/auth.js";
+import prijaveRouter from "./routes/prijave.js";
 import { prijavljen, uloga } from "./middleware/auth.js";
 
 export const app = express();
@@ -28,8 +29,8 @@ app.get("/api/sluzbe", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) => {
 // US-01, US-16
 app.use("/api/auth", authRouter);
 
-// Sledeće priče (dodaju se u narednim danima sprinta):
-// app.use("/api/prijave", prijaveRouter); // US-02, US-04, US-08, US-09, US-12
+// US-02, US-04 (kasnije i US-08, US-09, US-12)
+app.use("/api/prijave", prijaveRouter);
 
 // Nepostojeća API ruta
 app.use("/api", (req, res) => {
