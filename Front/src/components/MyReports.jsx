@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { mojePrijave } from './myReportsApi';
 import { probnePrijave } from './myReportsDevelopment';
+import { zaPretragu } from './reportSearch';
 import './MyReports.css';
 
 const statusi = {
@@ -40,11 +41,6 @@ function Kartica({ prijava }) {
       </div>
     </li>
   );
-}
-
-function zaPretragu(tekst) {
-  // Đ se ne rastavlja na osnovno slovo i dijakritik pri NFD normalizaciji.
-  return tekst.toLowerCase().replaceAll('đ', 'dj').normalize('NFD').replace(/\p{M}/gu, '');
 }
 
 function Lista({ pregled, scenario, token, status, verzija, upit, osvezi, broj }) {
