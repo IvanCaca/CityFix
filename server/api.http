@@ -1,0 +1,166 @@
+# CityFix – ručno testiranje API-ja (VS Code ekstenzija REST Client)
+#
+# 1. U folderu server pokrenite:  npm run dev
+# 2. Kliknite „Send Request” iznad svakog zahteva, redom odozgo nadole.
+#    Tokeni i brojevi prijava se automatski prenose iz prethodnih odgovora
+#    (imenovani zahtevi „# @name ...”), pa ništa ne treba kopirati ručno.
+# 3. Nalozi sluzbenik/sluzbenik123 i gradjanin/gradjanin123 postoje posle `npm run db:seed`.
+
+@baseUrl = http://localhost:3001/api
+
+### Provera da server i baza rade
+GET {{baseUrl}}/health
+
+### Lista aktivnih kategorija za formu prijave (US-02)
+GET {{baseUrl}}/kategorije
+
+### Registracija novog građanina (US-01)
+# Pri ponovnom pokretanju vraća 409 (ime je zauzeto) – to je u redu, nalog već postoji.
+POST {{baseUrl}}/auth/registracija
+Content-Type: application/json
+
+{
+  "ime": "Petar",
+  "prezime": "Petrović",
+  "korisnickoIme": "petar",
+  "email": "petar@primer.rs",
+  "lozinka": "lozinka123"
+}
+
+### Prijava građanina na sistem – čuva token (US-16)
+# @name prijavaGradjanina
+POST {{baseUrl}}/auth/prijava
+Content-Type: application/json
+
+{
+  "korisnickoIme": "petar",
+  "lozinka": "lozinka123"
+}
+
+### Ko sam ja – provera tokena (US-16)
+GET {{baseUrl}}/auth/ja
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Građanin prijavljuje problem sa adresom (US-02)
+# @name novaPrijava
+POST {{baseUrl}}/prijave
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+Content-Type: application/json
+
+{
+  "naslov": "Rupa na kolovozu",
+  "opis": "Velika rupa ispred zgrade, opasna za automobile.",
+  "kategorijaId": 1,
+  "adresa": "Bulevar oslobođenja 10, Novi Sad"
+}
+
+### Moje prijave, najnovije prve (US-04)
+GET {{baseUrl}}/prijave/moje
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Moje prijave koje čekaju (US-04, filter po statusu)
+GET {{baseUrl}}/prijave/moje?status=NA_CEKANJU
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Detalji nove prijave kao građanin – status NA_CEKANJU, služba null (US-04)
+GET {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Prijava službenika na sistem – čuva token (US-16)
+# @name prijavaSluzbenika
+POST {{baseUrl}}/auth/prijava
+Content-Type: application/json
+
+{
+  "korisnickoIme": "sluzbenik",
+  "lozinka": "sluzbenik123"
+}
+
+### Brojači za kartice: na čekanju, prihvaćene danas, u obradi (US-08)
+GET {{baseUrl}}/prijave/brojaci
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Pristigle prijave koje čekaju, najstarije prve, sa pretragom (US-08)
+GET {{baseUrl}}/prijave?status=NA_CEKANJU&kategorijaId=1&pretraga=rupa
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Detalji prijave kao službenik – vidi podnosioca i ko je menjao status (US-08)
+GET {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Lista nadležnih službi za dodelu (US-12)
+# @name listaSluzbi
+GET {{baseUrl}}/sluzbe
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Službenik prihvata prijavu (US-09)
+PATCH {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}/status
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+Content-Type: application/json
+
+{
+  "status": "PRIHVACENA"
+}
+
+### Brojači ponovo – „prihvaćene danas” je veće za 1 (US-08, US-09)
+GET {{baseUrl}}/prijave/brojaci
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Službenik dodeljuje prijavu prvoj službi sa liste (US-12)
+PATCH {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}/sluzba
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+Content-Type: application/json
+
+{
+  "sluzbaId": {{listaSluzbi.response.body.$[0].id}}
+}
+
+### Službenik prebacuje prijavu u obradu (US-09)
+PATCH {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}/status
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+Content-Type: application/json
+
+{
+  "status": "U_OBRADI"
+}
+
+### Građanin ponovo otvara prijavu – vidi status U_OBRADI, službu i istoriju (US-04, US-09, US-12)
+GET {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Građanin prijavljuje drugi problem, koji će biti odbijen (US-02)
+# @name drugaPrijava
+POST {{baseUrl}}/prijave
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+Content-Type: application/json
+
+{
+  "naslov": "Grafit na zidu privatne zgrade",
+  "opis": "Na fasadi stambene zgrade nacrtan je grafit.",
+  "kategorijaId": 4,
+  "lat": 45.2671,
+  "lng": 19.8335
+}
+
+### Odbijanje bez razloga – očekivano 400 sa polja.razlog (US-09)
+PATCH {{baseUrl}}/prijave/{{drugaPrijava.response.body.id}}/status
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+Content-Type: application/json
+
+{
+  "status": "ODBIJENA"
+}
+
+### Službenik odbija prijavu sa razlogom (US-09)
+PATCH {{baseUrl}}/prijave/{{drugaPrijava.response.body.id}}/status
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+Content-Type: application/json
+
+{
+  "status": "ODBIJENA",
+  "razlog": "Fasada privatne zgrade nije u nadležnosti komunalnih službi."
+}
+
+### Građanin vidi da je prijava odbijena i razlog odbijanja (US-04, US-09)
+GET {{baseUrl}}/prijave/{{drugaPrijava.response.body.id}}
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
