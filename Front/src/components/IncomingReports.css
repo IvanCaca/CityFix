@@ -65,7 +65,30 @@
 .ir .ir-message { text-align: center; margin: 16px 0; }
 .ir [role=alert] { color: #a61c28; }
 .ir-message button { display: block; margin: 10px auto 0; }
-.ir dialog { border: 0; width: min(540px,92vw); max-height: 88dvh; border-radius: 14px; padding: 24px; color: inherit; overflow-wrap: anywhere; }
+html.ir-dialog-open {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+/* Fiksna pozadina zadržava položaj liste i u mobilnom Safariju. */
+html.ir-dialog-open body {
+  position: fixed;
+  top: var(--ir-pomeraj-y);
+  left: var(--ir-pomeraj-x);
+  width: calc(100% - var(--ir-klizac));
+}
+.ir dialog {
+  border: 0;
+  width: min(540px,92vw);
+  max-height: 88vh;
+  max-height: 88dvh;
+  border-radius: 14px;
+  padding: 24px;
+  color: inherit;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.ir dialog:has(dialog[open]) { overflow-y: hidden; }
 .ir dialog::backdrop { background: #14234275; }
 .ir dialog h2 { margin: 18px 0 8px; }
 .ir dialog img { max-width: 100%; height: auto; border-radius: 8px; }

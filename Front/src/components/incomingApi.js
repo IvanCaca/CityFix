@@ -60,10 +60,31 @@ export async function promeniStatus(id, telo, sesija) {
   return proveriOdgovor(putanja, podaci);
 }
 
+export async function dodeliSluzbi(id, sluzbaId, sesija) {
+  if (!Number.isSafeInteger(sluzbaId) || sluzbaId <= 0) throw new Error('Izaberite službu.');
+  const putanja = '/api/prijave/' + id;
+  const odgovor = await fetch(putanja + '/sluzba', {
+    method: 'PATCH',
+    headers: { ...autorizacija(sesija), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sluzbaId }),
+  });
+  const podaci = await odgovor.json().catch(() => null);
+  if (odgovor.status === 401) throw new Error('Sesija je istekla. Prijavite se ponovo.');
+  if (odgovor.status === 403) throw new Error('Nemate dozvolu za dodelu prijave.');
+  if (odgovor.status === 404) throw new Error('Prijava nije pronađena.');
+  if (odgovor.status === 400) {
+    throw new Error(podaci?.polja?.sluzbaId || podaci?.greska || 'Proverite izabranu službu.');
+  }
+  if (odgovor.status !== 200 || podaci?.sluzba?.id !== sluzbaId || !podaci.sluzba.naziv) {
+    throw new Error('Server nije potvrdio dodelu. Ponovo otvorite prijavu pre novog pokušaja.');
+  }
+  return proveriOdgovor(putanja, podaci);
+}
+
 export function proveriOdgovor(putanja, podaci) {
   const ruta = putanja.split('?')[0];
   let ispravno;
-  if (ruta === '/api/kategorije') {
+  if (ruta === '/api/kategorije' || ruta === '/api/sluzbe') {
     ispravno = Array.isArray(podaci) && podaci.every(k => Number.isInteger(k?.id) && typeof k.naziv === 'string');
   } else if (ruta === '/api/prijave/brojaci') {
     ispravno = ['naCekanju', 'prihvaceneDanas', 'uObradi'].every(k => Number.isInteger(podaci?.[k]));

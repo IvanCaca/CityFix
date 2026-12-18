@@ -17,6 +17,28 @@ const prijave = [
 
 // Promene žive samo u memoriji ove stranice, do ponovnog učitavanja.
 const prihvatanja = [];
+const sluzbe = [
+  { id: 1, naziv: 'Javna rasveta', opis: 'Održavanje uličnog osvetljenja' },
+  { id: 2, naziv: 'Putevi', opis: 'Kolovozi i trotoari' },
+  { id: 3, naziv: 'Čistoća i zelenilo', opis: 'Otpad i javne zelene površine' },
+];
+
+export async function simulirajDodelu(id, sluzbaId, scenario) {
+  await new Promise(resolve => setTimeout(resolve, scenario === 'sporo' ? 3000 : 450));
+  const indeks = prijave.findIndex(p => p.id === id);
+  const prijava = prijave[indeks];
+  const izbor = sluzbe.find(s => s.id === sluzbaId);
+  if (!prijava || !izbor) throw new Error('Proverite prijavu i izbor službe.');
+  if (prijava.status === 'ODBIJENA') throw new Error('Odbijenoj prijavi se ne može dodeliti služba.');
+  if (scenario === 'dodela') throw new Error('Simulirana greška. Dodela nije promenjena.');
+  if (prijava.sluzba?.id === sluzbaId) return prijava;
+  const vreme = new Date().toISOString();
+  prijave[indeks] = {
+    ...prijava, izmenjena: vreme,
+    sluzba: { id: izbor.id, naziv: izbor.naziv, dodeljena: vreme },
+  };
+  return prijave[indeks];
+}
 
 export async function simulirajPromenu(id, telo, scenario) {
   await new Promise(resolve => setTimeout(resolve, scenario === 'sporo' ? 3000 : 450));
@@ -35,6 +57,10 @@ export function probniOdgovor(putanja, scenario) {
   const [ruta, upit] = putanja.split('?');
   const lista = scenario === 'prazno' ? [] : prijave;
   if (ruta === '/api/kategorije') return kategorije;
+  if (ruta === '/api/sluzbe') {
+    if (scenario === 'sluzbe') throw new Error('Simulirana greška pri učitavanju službi.');
+    return sluzbe;
+  }
   if (ruta === '/api/prijave/brojaci') {
     const danas = new Date().toISOString().slice(0, 10);
     return {

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { procitaj, proveriOdgovor, putanjaListe, pripremiPromenu, promeniStatus } from './incomingApi';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { procitaj, proveriOdgovor, putanjaListe, pripremiPromenu, promeniStatus, dodeliSluzbi } from './incomingApi';
 import { pretraziPristigle } from './reportSearch';
 import './IncomingReports.css';
 
@@ -84,7 +84,7 @@ function PromenaStatusa({ prijava, izvor, salje, setSalje, primeni }) {
     setPoruka('');
     try {
       const telo = pripremiPromenu(prijava.status, novi, razlog);
-      setSalje(true);
+      setSalje('status');
       let rezultat;
       if (import.meta.env.DEV && izvor.pregled) {
         const { simulirajPromenu } = await import('./incomingDevelopment');
@@ -121,7 +121,7 @@ function PromenaStatusa({ prijava, izvor, salje, setSalje, primeni }) {
       </label>
       <button className="ir-confirm" disabled={!novi || salje}
         onClick={novi === 'ODBIJENA' ? () => odbijanje.current.showModal() : potvrdi}>
-        {salje ? 'Promena u toku…' : novi === 'ODBIJENA' ? 'Unesi razlog odbijanja' : 'Potvrdi promenu'}
+        {salje === 'status' ? 'Promena u toku…' : novi === 'ODBIJENA' ? 'Unesi razlog odbijanja' : 'Potvrdi promenu'}
       </button>
       {poruka && <p role="status">{poruka}</p>}
       {greska && novi !== 'ODBIJENA' && <p role="alert">{greska}</p>}
@@ -148,6 +148,85 @@ function PromenaStatusa({ prijava, izvor, salje, setSalje, primeni }) {
   );
 }
 
+function NadleznaSluzba({ prijava, izvor, salje, setSalje, primeni }) {
+  const [pokusaj, setPokusaj] = useState(0);
+  const [izbor, setIzbor] = useState('');
+  const [greska, setGreska] = useState('');
+  const [poruka, setPoruka] = useState('');
+  const { podaci: sluzbe, greska: problem } = usePodaci('/api/sluzbe', izvor, pokusaj);
+  const trenutna = prijava.sluzba;
+
+  async function potvrdi(event) {
+    event.preventDefault();
+    if (salje || prijava.status === 'ODBIJENA') return;
+    setPoruka('');
+    setGreska('');
+    const sluzbaId = Number(izbor);
+    if (!sluzbe?.some(s => s.id === sluzbaId)) {
+      setGreska('Izaberite službu pre potvrde.');
+      return;
+    }
+    if (sluzbaId === trenutna?.id) {
+      setPoruka('Ova služba je već dodeljena. Vreme dodele ostaje isto.');
+      return;
+    }
+    setSalje('dodela');
+    try {
+      let rezultat;
+      if (import.meta.env.DEV && izvor.pregled) {
+        const { simulirajDodelu } = await import('./incomingDevelopment');
+        rezultat = await simulirajDodelu(prijava.id, sluzbaId, izvor.scenario);
+      } else {
+        rezultat = await dodeliSluzbi(prijava.id, sluzbaId, izvor.sesija);
+      }
+      primeni(rezultat);
+      setIzbor('');
+      setPoruka(izvor.pregled ? 'Dodela je simulirana i nije sačuvana na serveru.' : 'Dodela je uspešno sačuvana.');
+    } catch (err) {
+      setGreska(err instanceof TypeError ? 'Proverite vezu i ponovo otvorite prijavu.' : err.message);
+    } finally {
+      setSalje(false);
+    }
+  }
+
+  return (
+    <section className="ir-change">
+      <h3>Nadležna služba</h3>
+      {trenutna ? <p>Trenutno dodeljena služba · <strong>{trenutna.naziv}</strong></p>
+        : <p>Služba još nije dodeljena.</p>}
+      {trenutna?.dodeljena && <small>Vreme dodele · {vremeIzmene(trenutna.dodeljena)}</small>}
+      {prijava.status === 'ODBIJENA' ? (
+        <p>Odbijenoj prijavi nije moguće dodeliti službu.</p>
+      ) : problem ? (
+        <Greska tekst={problem} ponovi={() => setPokusaj(pokusaj + 1)} />
+      ) : !sluzbe ? (
+        <p role="status">Učitavanje službi…</p>
+      ) : !sluzbe.length ? (
+        <p>Nema dostupnih službi.</p>
+      ) : (
+        <form onSubmit={potvrdi}>
+          {izvor.pregled && <small>Simulacija · Dodela važi do ponovnog učitavanja stranice.</small>}
+          <label>Izbor službe
+            <select value={izbor} aria-required="true" disabled={!!salje} onChange={e => {
+              setIzbor(e.target.value);
+              setGreska('');
+              setPoruka('');
+            }}>
+              <option value="">Izaberite službu</option>
+              {sluzbe.map(s => <option key={s.id} value={s.id}>{s.naziv}</option>)}
+            </select>
+          </label>
+          <button className="ir-confirm" type="submit" disabled={!!salje}>
+            {salje === 'dodela' ? 'Dodela u toku…' : trenutna ? 'Promeni dodelu' : 'Dodeli službi'}
+          </button>
+          {greska && <p role="alert">{greska}</p>}
+          {poruka && <p role="status">{poruka}</p>}
+        </form>
+      )}
+    </section>
+  );
+}
+
 function Detalji({ id, izvor, zatvori, osvezi }) {
   const dijalog = useRef(null);
   const [pokusaj, setPokusaj] = useState(0);
@@ -158,10 +237,25 @@ function Detalji({ id, izvor, zatvori, osvezi }) {
   // PR #3 još ne vraća fotografiju. Naziv polja se podešava tek po potvrdi ugovora.
   const fotoPolje = import.meta.env.VITE_US08_FOTO_POLJE;
   const fotografija = fotoPolje && p?.[fotoPolje];
-  useEffect(() => {
+  // Detalji ostaju otvoreni i dok je iznad njih dijalog za odbijanje.
+  useLayoutEffect(() => {
     const element = dijalog.current;
+    const { scrollX, scrollY } = window;
+    const root = document.documentElement;
+    const sirinaKlizaca = window.innerWidth - root.clientWidth;
+    root.style.setProperty('--ir-pomeraj-y', -scrollY + 'px');
+    root.style.setProperty('--ir-pomeraj-x', -scrollX + 'px');
+    root.style.setProperty('--ir-klizac', sirinaKlizaca + 'px');
+    root.classList.add('ir-dialog-open');
     element.showModal();
-    return () => element.close();
+    return () => {
+      element.close();
+      root.classList.remove('ir-dialog-open');
+      root.style.removeProperty('--ir-pomeraj-y');
+      root.style.removeProperty('--ir-pomeraj-x');
+      root.style.removeProperty('--ir-klizac');
+      window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });
+    };
   }, []);
   return (
     <dialog ref={dijalog} aria-labelledby="ir-title" onCancel={e => {
@@ -192,6 +286,8 @@ function Detalji({ id, izvor, zatvori, osvezi }) {
         )}
         <PromenaStatusa prijava={p} izvor={izvor} salje={salje} setSalje={setSalje}
           primeni={rezultat => { setIzmena(rezultat); osvezi(); }} />
+        <NadleznaSluzba key={p.status} prijava={p} izvor={izvor} salje={salje}
+          setSalje={setSalje} primeni={setIzmena} />
       </>}
     </dialog>
   );
