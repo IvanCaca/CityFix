@@ -95,6 +95,80 @@ test("US-01: registracijom se ne može dobiti uloga administratora", async () =>
   assert.equal(k.uloga, "GRADJANIN");
 });
 
+test("US-01: ime i prezime mogu imati najviše 50 znakova (posle trim-a)", async () => {
+  const ok = await posalji("POST", "/auth/registracija", {
+    ...noviKorisnik, korisnickoIme: "ime50", email: "ime50@primer.rs",
+    ime: "  " + "a".repeat(50) + "  ", prezime: "b".repeat(50),
+  });
+  assert.equal(ok.status, 201);
+  const sacuvan = db.prepare("SELECT ime FROM korisnik WHERE korisnicko_ime = 'ime50'").get();
+  assert.equal(sacuvan.ime, "a".repeat(50));
+
+  const predugo = await posalji("POST", "/auth/registracija", {
+    ...noviKorisnik, korisnickoIme: "ime51", email: "ime51@primer.rs",
+    ime: "a".repeat(51), prezime: "b".repeat(51),
+  });
+  assert.equal(predugo.status, 400);
+  assert.equal(predugo.telo.polja.ime, "Ime može imati najviše 50 znakova");
+  assert.equal(predugo.telo.polja.prezime, "Prezime može imati najviše 50 znakova");
+});
+
+test("US-01: e-mail može imati najviše 254 znaka", async () => {
+  const domen = "@primer.rs";
+  const ok = await posalji("POST", "/auth/registracija", {
+    ...noviKorisnik, korisnickoIme: "email254", email: "e".repeat(254 - domen.length) + domen,
+  });
+  assert.equal(ok.status, 201);
+
+  const predugo = await posalji("POST", "/auth/registracija", {
+    ...noviKorisnik, korisnickoIme: "email255", email: "f".repeat(255 - domen.length) + domen,
+  });
+  assert.equal(predugo.status, 400);
+  assert.equal(predugo.telo.polja.email, "E-mail može imati najviše 254 znaka");
+});
+
+test("US-01: lozinka može imati najviše 64 znaka", async () => {
+  const lozinka64 = "l".repeat(63) + "1";
+  const ok = await posalji("POST", "/auth/registracija", {
+    ...noviKorisnik, korisnickoIme: "lozinka64", email: "lozinka64@primer.rs", lozinka: lozinka64,
+  });
+  assert.equal(ok.status, 201);
+  const prijava = await posalji("POST", "/auth/prijava", { korisnickoIme: "lozinka64", lozinka: lozinka64 });
+  assert.equal(prijava.status, 200);
+
+  const predugo = await posalji("POST", "/auth/registracija", {
+    ...noviKorisnik, korisnickoIme: "lozinka65", email: "lozinka65@primer.rs", lozinka: "l".repeat(65),
+  });
+  assert.equal(predugo.status, 400);
+  assert.equal(predugo.telo.polja.lozinka, "Lozinka može imati najviše 64 znaka");
+});
+
+test("US-01: lozinka od samih razmaka se odbija, a razmaci u lozinci se ne brišu", async () => {
+  const razmaci = await posalji("POST", "/auth/registracija", {
+    ...noviKorisnik, korisnickoIme: "razmaci", email: "razmaci@primer.rs", lozinka: " ".repeat(8),
+  });
+  assert.equal(razmaci.status, 400);
+  assert.equal(razmaci.telo.polja.lozinka, "Lozinka ne sme da se sastoji samo od razmaka");
+
+  const sRazmacima = await posalji("POST", "/auth/registracija", {
+    ...noviKorisnik, korisnickoIme: "srazmacima", email: "srazmacima@primer.rs", lozinka: " lozinka 1 ",
+  });
+  assert.equal(sRazmacima.status, 201);
+  const bezRazmaka = await posalji("POST", "/auth/prijava", { korisnickoIme: "srazmacima", lozinka: "lozinka 1" });
+  assert.equal(bezRazmaka.status, 401, "lozinka se čuva sa razmacima na početku i kraju");
+  const tacna = await posalji("POST", "/auth/prijava", { korisnickoIme: "srazmacima", lozinka: " lozinka 1 " });
+  assert.equal(tacna.status, 200);
+});
+
+test("US-01: korisničko ime sa „č” ili sa razmakom se odbija uz jasnu poruku", async () => {
+  for (const korisnickoIme of ["čeda", "pera peric"]) {
+    const r = await posalji("POST", "/auth/registracija", { ...noviKorisnik, korisnickoIme, email: "novi@primer.rs" });
+    assert.equal(r.status, 400, `korisničko ime "${korisnickoIme}" ne sme da prođe`);
+    assert.match(r.telo.polja.korisnickoIme, /č, ć, š, ž, đ/);
+    assert.match(r.telo.polja.korisnickoIme, /razmak/);
+  }
+});
+
 // ---------------------------- US-16 ----------------------------
 
 test("US-16: korisnik se prijavljuje korisničkim imenom i lozinkom i dobija svoju ulogu", async () => {
@@ -128,6 +202,12 @@ test("US-16: pogrešna lozinka se odbija uz poruku", async () => {
 
 test("US-16: nepostojeći korisnik se odbija uz istu poruku", async () => {
   const r = await posalji("POST", "/auth/prijava", { korisnickoIme: "nepostoji", lozinka: "bilo-sta1" });
+  assert.equal(r.status, 401);
+  assert.equal(r.telo.greska, "Pogrešno korisničko ime ili lozinka");
+});
+
+test("US-16: lozinka duža od 64 znaka se odbija istom porukom kao pogrešna lozinka", async () => {
+  const r = await posalji("POST", "/auth/prijava", { korisnickoIme: "pera", lozinka: "l".repeat(65) });
   assert.equal(r.status, 401);
   assert.equal(r.telo.greska, "Pogrešno korisničko ime ili lozinka");
 });

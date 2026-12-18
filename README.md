@@ -129,14 +129,21 @@ Tabele za kasnije priče (fotografija, komentar, glas, ocena, obaveštenje) doda
 - `400` (neispravni podaci) ili `409` (zauzeto ime ili e-mail):
   `{ "greska": "...", "polja": { "email": "E-mail adresa nije ispravna" } }`. Frontend prikazuje `polja.X` ispod odgovarajućeg polja.
 
-Pravila: sva polja obavezna, korisničko ime 3–30 znakova (slova, brojevi, `. _ -`), lozinka najmanje 8 znakova. Uloga je uvek GRADJANIN.
+Pravila (usklađena sa frontendom):
+- sva polja su obavezna; razmaci na početku i kraju se brišu kod imena, prezimena, korisničkog imena i e-maila,
+- ime i prezime: najviše 50 znakova (posle brisanja razmaka),
+- korisničko ime: 3–30 znakova, samo slova `a–z` i `A–Z` (bez `č, ć, š, ž, đ`), brojevi i `. _ -`; razmak nije dozvoljen,
+- e-mail: ispravan format, najviše 254 znaka (čuva se malim slovima),
+- lozinka: 8–64 znaka; ne sme da se sastoji samo od razmaka. Lozinka se čuva tačno kako je uneta (razmaci se ne brišu).
+
+Uloga je uvek GRADJANIN. Moguća polja u `polja`: `ime`, `prezime`, `korisnickoIme`, `email`, `lozinka`.
 
 ### Prijava – `POST /api/auth/prijava`
 ```json
 { "korisnickoIme": "pera", "lozinka": "lozinka123" }
 ```
 - `200 { "token": "...", "korisnik": { "id", "ime", "prezime", "korisnickoIme", "uloga" } }`
-- `401 { "greska": "Pogrešno korisničko ime ili lozinka" }`
+- `401 { "greska": "Pogrešno korisničko ime ili lozinka" }` – i kad je lozinka duža od 64 znaka
 - `403 { "greska": "Nalog je deaktiviran..." }`
 
 ### Nova prijava problema – `POST /api/prijave` (US-02)
