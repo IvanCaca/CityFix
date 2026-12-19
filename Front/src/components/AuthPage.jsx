@@ -93,13 +93,17 @@ export default function AuthPage({ onLogin, initialView = 'login' }) {
     const podaci = {
       ime: register.ime.trim(),
       prezime: register.prezime.trim(),
-      korisnickoIme: register.korisnicko_ime.trim(),
+      korisnickoIme: register.korisnicko_ime,
       email: register.email.trim(),
       lozinka: register.lozinka,
     };
 
+    if (/[^a-zA-Z0-9._-]/.test(podaci.korisnickoIme)) {
+      setGreska('Za korisničko ime koristi samo slova A–Z i a–z, cifre 0–9, tačku (.), donju crtu (_) i crticu (-). Razmaci i slova č, ć, š, ž i đ nisu dozvoljeni.');
+      return;
+    }
     if (podaci.korisnickoIme.length < 3 || podaci.korisnickoIme.length > 30) {
-      setGreska('Korisničko ime mora da ima od 3 do 30 karaktera, bez računanja početnih i završnih razmaka.');
+      setGreska('Korisničko ime mora da ima od 3 do 30 karaktera.');
       return;
     }
     if (Object.values(podaci).some((v) => !v)) {

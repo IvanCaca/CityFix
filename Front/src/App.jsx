@@ -33,6 +33,7 @@ function App() {
         )}
         <div hidden={lista}>
           <ReportPage
+            sesija={prijavljen}
             pregled={pregled}
             mojePrijave={gradjanin ? () => setLista(true) : undefined}
             naPrijavu={() => {

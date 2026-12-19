@@ -12,42 +12,31 @@ async function zahtev(url, opcije) {
   return odgovor;
 }
 
-// Putanje u odgovoru GET /api/kategorije podešavaju se tek kada tim potvrdi format.
-// Za listu u korenu JSON-a putanja liste ostaje prazna.
-function procitaj(objekat, putanja) {
-  return putanja ? putanja.split('.').reduce((deo, kljuc) => deo?.[kljuc], objekat) : objekat;
-}
-
 export async function ucitajKategorije(signal) {
   const odgovor = await zahtev('/api/kategorije', { signal, headers: zaglavlja });
   const podaci = await odgovor.json().catch(() => null);
   if (!odgovor.ok || !podaci) throw new Error('Kategorije nisu dostupne. Pokušajte ponovo kasnije.');
 
-  const lista = procitaj(podaci, import.meta.env.VITE_KATEGORIJE_LISTA);
-  const idPolje = import.meta.env.VITE_KATEGORIJE_ID;
-  const nazivPolje = import.meta.env.VITE_KATEGORIJE_NAZIV;
-  const aktivnaPolje = import.meta.env.VITE_KATEGORIJE_AKTIVNA;
-  const aktivnaVrednost = import.meta.env.VITE_KATEGORIJE_AKTIVNA_VREDNOST;
-  if (!Array.isArray(lista) || !idPolje || !nazivPolje || !aktivnaPolje || !aktivnaVrednost) {
+  if (!Array.isArray(podaci)) {
     throw new Error('Format kategorija još nije usklađen sa serverom. Slanje nije dostupno.');
   }
 
-  const kategorije = lista
-    .filter(k => String(procitaj(k, aktivnaPolje)) === aktivnaVrednost)
-    .map(k => ({ id: Number(procitaj(k, idPolje)), naziv: procitaj(k, nazivPolje) }))
-    .filter(k => Number.isSafeInteger(k.id) && k.id > 0 && typeof k.naziv === 'string' && k.naziv.trim());
+  const kategorije = podaci.filter(k =>
+    Number.isSafeInteger(k?.id) && k.id > 0 && typeof k.naziv === 'string' && k.naziv.trim()
+  );
   if (!kategorije.length) throw new Error('Nema dostupnih aktivnih kategorija.');
   return kategorije;
 }
 
-export async function posaljiPrijavu({ naslov, opis, kategorija, adresa }) {
+export async function posaljiPrijavu({ naslov, opis, kategorija, adresa }, token) {
+  if (!token) throw new Error('Ponovo se prijavite na sistem.');
   const kategorijaId = Number(kategorija);
   if (!Number.isSafeInteger(kategorijaId) || kategorijaId <= 0) {
     throw new Error('Izaberite važeću kategoriju.');
   }
   const odgovor = await zahtev('/api/prijave', {
     method: 'POST',
-    headers: { ...zaglavlja, 'Content-Type': 'application/json' },
+    headers: { ...zaglavlja, 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
     body: JSON.stringify({ naslov, opis, kategorijaId, adresa }),
   });
   if (odgovor.status === 400 || odgovor.status === 422) {

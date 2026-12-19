@@ -18,7 +18,7 @@ function proveri(podaci) {
   return greske;
 }
 
-export default function ReportPage({ pregled, naPrijavu, mojePrijave }) {
+export default function ReportPage({ pregled, sesija, naPrijavu, mojePrijave }) {
   const formaRef = useRef(null);
   const [kategorije, setKategorije] = useState(pregled ? probneKategorije : []);
   const [greskaKategorija, setGreskaKategorija] = useState('');
@@ -68,7 +68,7 @@ export default function ReportPage({ pregled, naPrijavu, mojePrijave }) {
 
     setSalje(true);
     try {
-      const status = await posaljiPrijavu(podaci);
+      const status = await posaljiPrijavu(podaci, sesija?.token);
       forma.reset();
       setPoruka('Prijava je sačuvana. Status: ' + status);
     } catch (err) {
