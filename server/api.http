@@ -167,7 +167,7 @@ Authorization: Bearer {{prijavaGradjanina.response.body.token}}
 
 
 # ===========================================================================
-# Administrator (US-10)
+# Administrator (US-10, US-17)
 # Nalog admin/admin123 postoji posle `npm run db:seed`.
 # Zahtevi su poređani tako da se mogu slati redom odozgo nadole.
 # ===========================================================================
@@ -248,3 +248,45 @@ Content-Type: application/json
 ### Građanin nema pristup administraciji – očekivano 403 (US-10)
 GET {{baseUrl}}/admin/korisnici
 Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Sve kategorije, i neaktivne, sa brojem prijava (US-17)
+GET {{baseUrl}}/admin/kategorije
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Nova kategorija – odmah se nudi u formi za prijavu problema (US-17)
+# Pri ponovnom pokretanju vraća 409 (naziv postoji) – to je u redu.
+# @name novaKategorija
+POST {{baseUrl}}/admin/kategorije
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+Content-Type: application/json
+
+{
+  "naziv": "Oštećeni hidranti"
+}
+
+### Promena naziva kategorije (US-17)
+PATCH {{baseUrl}}/admin/kategorije/{{novaKategorija.response.body.id}}
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+Content-Type: application/json
+
+{
+  "naziv": "Neispravni hidranti"
+}
+
+### Deaktiviranje kategorije – nestaje iz GET /api/kategorije, postojeće prijave je zadržavaju (US-17)
+PATCH {{baseUrl}}/admin/kategorije/{{novaKategorija.response.body.id}}
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+Content-Type: application/json
+
+{
+  "aktivna": false
+}
+
+### Brisanje kategorije koju koriste prijave – očekivano 409 sa predlogom da se deaktivira (US-17)
+# Kategorija 1 („Oštećeni putevi i trotoari”) ima prijavu iz scenarija iznad.
+DELETE {{baseUrl}}/admin/kategorije/1
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Brisanje nove, nekorišćene kategorije – očekivano 204 (US-17)
+DELETE {{baseUrl}}/admin/kategorije/{{novaKategorija.response.body.id}}
+Authorization: Bearer {{prijavaAdmina.response.body.token}}

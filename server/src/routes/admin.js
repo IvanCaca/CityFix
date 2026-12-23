@@ -1,4 +1,4 @@
-// US-10 Upravljanje korisnicima
+// US-10 Upravljanje korisnicima i US-17 Upravljanje kategorijama problema
 // Sve rute u ovom fajlu su samo za administratora.
 import { Router } from "express";
 import bcrypt from "bcryptjs";
@@ -14,6 +14,9 @@ router.use(prijavljen, uloga("ADMIN"));
 
 const ULOGE = ["GRADJANIN", "SLUZBENIK", "ADMIN"];
 const PORUKA_NEPOZNATA_ULOGA = `Nepoznata uloga. Dozvoljene: ${ULOGE.join(", ")}`;
+
+const MIN_DUZINA_NAZIVA = 2;
+const MAX_DUZINA_NAZIVA = 60;
 
 // Liste se slažu po srpskoj latinici (c, č, ć, d, dž, đ …), bez obzira na velika i mala slova
 const azbucnoPoredjenje = new Intl.Collator("sr-Latn", { sensitivity: "base" }).compare;
@@ -232,6 +235,154 @@ router.patch("/korisnici/:id", (req, res) => {
   // Deaktiviran korisnik odmah gubi pristup: middleware `prijavljen` pri svakom
   // zahtevu čita nalog iz baze i odbija neaktivan (401), čak i sa starim tokenom.
   res.json(javniKorisnik(ucitajKorisnika(korisnik.id)));
+});
+
+// ===========================================================================
+// US-17: kategorije problema
+// ===========================================================================
+
+const UPIT_KATEGORIJE = `
+  SELECT k.id, k.naziv, k.aktivna,
+         (SELECT COUNT(*) FROM prijava p WHERE p.kategorija_id = k.id) AS broj_prijava
+  FROM kategorija k
+`;
+
+function javnaKategorija(k) {
+  return { id: k.id, naziv: k.naziv, aktivna: Boolean(k.aktivna), brojPrijava: k.broj_prijava };
+}
+
+function ucitajKategoriju(id) {
+  return db.prepare(`${UPIT_KATEGORIJE} WHERE k.id = ?`).get(Number(id));
+}
+
+const PORUKA_NEISPRAVNA_KATEGORIJA = "Neispravan broj kategorije";
+const PORUKA_KATEGORIJA_NE_POSTOJI = "Kategorija ne postoji";
+
+// Proverava naziv kategorije. Vraća { naziv, greska }.
+function proveriNaziv(vrednost) {
+  const naziv = String(vrednost ?? "").trim();
+  if (!naziv) return { naziv, greska: "Naziv kategorije je obavezan" };
+  if (naziv.length < MIN_DUZINA_NAZIVA || naziv.length > MAX_DUZINA_NAZIVA)
+    return { naziv, greska: `Naziv kategorije mora imati ${MIN_DUZINA_NAZIVA}–${MAX_DUZINA_NAZIVA} znakova` };
+  return { naziv };
+}
+
+// Naziv je jedinstven bez obzira na velika i mala slova („Rasveta” = „RASVETA”, „Čistoća” = „čistoća”)
+function nazivZauzet(naziv, izuzetiId = null) {
+  return Boolean(
+    db
+      .prepare("SELECT id FROM kategorija WHERE mala_slova(naziv) = ? AND id IS NOT ?")
+      .get(naziv.toLocaleLowerCase("sr"), izuzetiId)
+  );
+}
+
+const ODGOVOR_NAZIV_ZAUZET = {
+  greska: "Kategorija već postoji",
+  polja: { naziv: "Kategorija sa ovim nazivom već postoji" },
+};
+
+// ---------------------------------------------------------------------------
+// US-17: GET /api/admin/kategorije – sve kategorije, i neaktivne
+// Odgovor: 200 [ { id, naziv, aktivna, brojPrijava } ], po nazivu
+// ---------------------------------------------------------------------------
+router.get("/kategorije", (req, res) => {
+  const kategorije = db.prepare(UPIT_KATEGORIJE).all();
+  kategorije.sort((a, b) => azbucnoPoredjenje(a.naziv, b.naziv) || a.id - b.id);
+  res.json(kategorije.map(javnaKategorija));
+});
+
+// ---------------------------------------------------------------------------
+// US-17: POST /api/admin/kategorije – nova kategorija
+// Telo: { naziv }
+// Odgovor: 201 { id, naziv, aktivna, brojPrijava }  ili  400/409 { greska, polja }
+// ---------------------------------------------------------------------------
+router.post("/kategorije", (req, res) => {
+  const { naziv, greska } = proveriNaziv(req.body?.naziv);
+  if (greska) {
+    return res.status(400).json({ greska: "Proverite unete podatke", polja: { naziv: greska } });
+  }
+  if (nazivZauzet(naziv)) {
+    return res.status(409).json(ODGOVOR_NAZIV_ZAUZET);
+  }
+
+  // Kriterijum: nova kategorija je odmah aktivna, pa se odmah nudi u formi za prijavu (US-02)
+  const rezultat = db.prepare("INSERT INTO kategorija (naziv, aktivna) VALUES (?, 1)").run(naziv);
+  res.status(201).json(javnaKategorija(ucitajKategoriju(rezultat.lastInsertRowid)));
+});
+
+// ---------------------------------------------------------------------------
+// US-17: PATCH /api/admin/kategorije/:id – preimenovanje i aktiviranje/deaktiviranje
+// Telo: { naziv?, aktivna? }
+// Odgovor: 200 { id, naziv, aktivna, brojPrijava }  ili  400/409 { greska [, polja] } / 404 { greska }
+// ---------------------------------------------------------------------------
+router.patch("/kategorije/:id", (req, res) => {
+  if (!ispravanId(req.params.id)) {
+    return res.status(400).json({ greska: PORUKA_NEISPRAVNA_KATEGORIJA });
+  }
+  const kategorija = ucitajKategoriju(req.params.id);
+  if (!kategorija) {
+    return res.status(404).json({ greska: PORUKA_KATEGORIJA_NE_POSTOJI });
+  }
+
+  const telo = req.body ?? {};
+  const polja = {};
+  const izmene = {};
+
+  if (imaPolje(telo, "naziv")) {
+    const { naziv, greska } = proveriNaziv(telo.naziv);
+    if (greska) polja.naziv = greska;
+    else izmene.naziv = naziv;
+  }
+  if (imaPolje(telo, "aktivna")) {
+    const aktivna = daNe(telo.aktivna);
+    if (aktivna === null) polja.aktivna = "Aktivna mora biti true ili false";
+    else izmene.aktivna = aktivna;
+  }
+
+  if (Object.keys(polja).length > 0) {
+    return res.status(400).json({ greska: "Proverite unete podatke", polja });
+  }
+  if (Object.keys(izmene).length === 0) {
+    return res.status(400).json({ greska: "Nema podataka za izmenu" });
+  }
+  if (izmene.naziv !== undefined && nazivZauzet(izmene.naziv, kategorija.id)) {
+    return res.status(409).json(ODGOVOR_NAZIV_ZAUZET);
+  }
+
+  // Deaktivirana kategorija ostaje na postojećim prijavama, ali se više ne nudi u formi
+  db.prepare("UPDATE kategorija SET naziv = ?, aktivna = ? WHERE id = ?").run(
+    izmene.naziv ?? kategorija.naziv,
+    Number(izmene.aktivna ?? Boolean(kategorija.aktivna)),
+    kategorija.id
+  );
+
+  res.json(javnaKategorija(ucitajKategoriju(kategorija.id)));
+});
+
+// ---------------------------------------------------------------------------
+// US-17: DELETE /api/admin/kategorije/:id – brisanje nekorišćene kategorije
+// Odgovor: 204 (bez tela)  ili  400/404/409 { greska }
+// ---------------------------------------------------------------------------
+router.delete("/kategorije/:id", (req, res) => {
+  if (!ispravanId(req.params.id)) {
+    return res.status(400).json({ greska: PORUKA_NEISPRAVNA_KATEGORIJA });
+  }
+  const kategorija = ucitajKategoriju(req.params.id);
+  if (!kategorija) {
+    return res.status(404).json({ greska: PORUKA_KATEGORIJA_NE_POSTOJI });
+  }
+
+  // Kriterijum: ne može se ukloniti kategorija koja se koristi u postojećim prijavama
+  if (kategorija.broj_prijava > 0) {
+    return res.status(409).json({
+      greska:
+        `Kategorija se koristi u prijavama (${kategorija.broj_prijava}) i ne može se obrisati. ` +
+        "Umesto brisanja je deaktivirajte.",
+    });
+  }
+
+  db.prepare("DELETE FROM kategorija WHERE id = ?").run(kategorija.id);
+  res.status(204).end();
 });
 
 export default router;

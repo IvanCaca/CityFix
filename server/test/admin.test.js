@@ -1,4 +1,4 @@
-// Testovi za US-10 Upravljanje korisnicima.
+// Testovi za US-10 Upravljanje korisnicima i US-17 Upravljanje kategorijama problema.
 // Po jedan test za svaki kriterijum prihvatanja i za svako pravilo iz zadatka.
 // Pokretanje: npm test   (koristi posebnu, privremenu bazu – vaša lokalna baza se ne dira)
 import { test, before, after } from "node:test";
@@ -418,4 +418,207 @@ test("US-10: deaktiviran nalog odmah gubi pristup i sa starim tokenom, a posle a
   assert.equal(aktiviran.status, 200);
   assert.equal(aktiviran.telo.aktivan, true);
   assert.equal((await posalji("GET", "/auth/ja", null, stariToken)).status, 200);
+});
+
+// ---------------------------- US-17 ----------------------------
+
+const kategorijaIzBaze = (id) => db.prepare("SELECT * FROM kategorija WHERE id = ?").get(id);
+const javneKategorije = async () => (await posalji("GET", "/kategorije")).telo;
+const novaKategorija = (naziv) => posalji("POST", "/admin/kategorije", { naziv }, admin);
+const izmeniKategoriju = (id, telo) => posalji("PATCH", `/admin/kategorije/${id}`, telo, admin);
+const prijaviProblem = (kategorijaId) =>
+  posalji("POST", "/prijave", { naslov: "Problem", opis: "Opis problema", kategorijaId, adresa: "Glavna 1" }, gradjanin);
+
+test("US-17: neprijavljen korisnik dobija 401, a građanin i službenik 403 na svim rutama za kategorije", async () => {
+  const id = db.prepare("SELECT id FROM kategorija ORDER BY id LIMIT 1").get().id;
+  const pre = kategorijaIzBaze(id);
+  const rute = [
+    ["GET", "/admin/kategorije", null],
+    ["POST", "/admin/kategorije", { naziv: "Zabranjena" }],
+    ["PATCH", `/admin/kategorije/${id}`, { naziv: "Zabranjena" }],
+    ["DELETE", `/admin/kategorije/${id}`, null],
+  ];
+  for (const [metoda, ruta, telo] of rute) {
+    assert.equal((await posalji(metoda, ruta, telo)).status, 401, `${metoda} ${ruta} bez tokena`);
+    assert.equal((await posalji(metoda, ruta, telo, gradjanin)).status, 403, `${metoda} ${ruta} kao građanin`);
+    assert.equal((await posalji(metoda, ruta, telo, sluzbenik)).status, 403, `${metoda} ${ruta} kao službenik`);
+  }
+  assert.deepEqual(kategorijaIzBaze(id), pre);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM kategorija WHERE naziv = 'Zabranjena'").get().n, 0);
+});
+
+test("US-17: administrator vidi sve kategorije, i neaktivne, sa brojem prijava, po nazivu", async () => {
+  const neaktivna = await novaKategorija("Ćoškovi bez osvetljenja");
+  await izmeniKategoriju(neaktivna.telo.id, { aktivna: false });
+
+  const r = await posalji("GET", "/admin/kategorije", null, admin);
+  assert.equal(r.status, 200);
+  for (const k of r.telo) {
+    assert.deepEqual(Object.keys(k).sort(), ["aktivna", "brojPrijava", "id", "naziv"]);
+    assert.equal(typeof k.aktivna, "boolean");
+  }
+  assert.equal(r.telo.length, db.prepare("SELECT COUNT(*) AS n FROM kategorija").get().n);
+  assert.ok(r.telo.some((k) => k.id === neaktivna.telo.id && k.aktivna === false));
+
+  const nazivi = r.telo.map((k) => k.naziv);
+  assert.deepEqual(nazivi, [...nazivi].sort(new Intl.Collator("sr-Latn").compare));
+  assert.ok(nazivi.indexOf("Ćoškovi bez osvetljenja") < nazivi.indexOf("Divlje deponije"), "Ć je pre D");
+
+  // Broj prijava odgovara bazi
+  for (const k of r.telo) {
+    const n = db.prepare("SELECT COUNT(*) AS n FROM prijava WHERE kategorija_id = ?").get(k.id).n;
+    assert.equal(k.brojPrijava, n, k.naziv);
+  }
+  assert.ok(r.telo.some((k) => k.brojPrijava > 0), "bar jedna kategorija ima prijavu iz US-10 testa");
+});
+
+test("US-17: nova kategorija je odmah dostupna kao izbor prilikom prijavljivanja problema", async () => {
+  const r = await novaKategorija("  Oštećeni hidranti  ");
+  assert.equal(r.status, 201);
+  assert.deepEqual({ ...r.telo, id: undefined }, { id: undefined, naziv: "Oštećeni hidranti", aktivna: true, brojPrijava: 0 });
+
+  assert.ok((await javneKategorije()).some((k) => k.id === r.telo.id && k.naziv === "Oštećeni hidranti"));
+
+  const prijava = await prijaviProblem(r.telo.id);
+  assert.equal(prijava.status, 201);
+
+  const lista = await posalji("GET", "/admin/kategorije", null, admin);
+  assert.equal(lista.telo.find((k) => k.id === r.telo.id).brojPrijava, 1);
+});
+
+test("US-17: naziv je obavezan i mora imati 2–60 znakova posle trim-a", async () => {
+  for (const naziv of [undefined, null, "", "    ", "a", "  a  ", "x".repeat(61)]) {
+    const r = await novaKategorija(naziv);
+    assert.equal(r.status, 400, JSON.stringify(naziv));
+    assert.equal(r.telo.greska, "Proverite unete podatke");
+    assert.ok(r.telo.polja.naziv, JSON.stringify(naziv));
+  }
+  assert.equal((await novaKategorija(" ab ")).status, 201);
+  assert.equal((await novaKategorija("y".repeat(60))).status, 201);
+});
+
+test("US-17: naziv mora biti jedinstven bez obzira na velika i mala slova (409)", async () => {
+  for (const naziv of ["Divlje deponije", "DIVLJE DEPONIJE", "  divlje deponije ", "oštećeni PUTEVI I TROTOARI", "OŠTEĆENI putevi i trotoari"]) {
+    const r = await novaKategorija(naziv);
+    assert.equal(r.status, 409, naziv);
+    assert.equal(r.telo.polja.naziv, "Kategorija sa ovim nazivom već postoji");
+  }
+});
+
+test("US-17: administrator menja naziv postojeće kategorije, a novi naziv se vidi svuda", async () => {
+  const kategorija = (await novaKategorija("Zapušene šahte")).telo;
+  const prijava = await prijaviProblem(kategorija.id);
+
+  const r = await izmeniKategoriju(kategorija.id, { naziv: "  Zapušeni slivnici " });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.telo, { id: kategorija.id, naziv: "Zapušeni slivnici", aktivna: true, brojPrijava: 1 });
+
+  assert.ok((await javneKategorije()).some((k) => k.naziv === "Zapušeni slivnici"));
+  const detalji = await posalji("GET", `/prijave/${prijava.telo.id}`, null, gradjanin);
+  assert.equal(detalji.telo.kategorija.naziv, "Zapušeni slivnici", "postojeća prijava prikazuje novi naziv");
+
+  // Isti naziv sa drugačijim velikim slovima za istu kategoriju je dozvoljen
+  const velikaSlova = await izmeniKategoriju(kategorija.id, { naziv: "ZAPUŠENI SLIVNICI" });
+  assert.equal(velikaSlova.status, 200);
+  assert.equal(velikaSlova.telo.naziv, "ZAPUŠENI SLIVNICI");
+
+  // Naziv druge kategorije nije dozvoljen
+  const zauzet = await izmeniKategoriju(kategorija.id, { naziv: "divlje deponije" });
+  assert.equal(zauzet.status, 409);
+  assert.equal(zauzet.telo.polja.naziv, "Kategorija sa ovim nazivom već postoji");
+
+  for (const naziv of ["", " a ", "x".repeat(61), null]) {
+    const los = await izmeniKategoriju(kategorija.id, { naziv });
+    assert.equal(los.status, 400, JSON.stringify(naziv));
+    assert.ok(los.telo.polja.naziv);
+  }
+  assert.equal(kategorijaIzBaze(kategorija.id).naziv, "ZAPUŠENI SLIVNICI");
+});
+
+test("US-17: deaktivirana kategorija se više ne nudi i ne može se izabrati, a ponovo aktivirana može", async () => {
+  const kategorija = (await novaKategorija("Polomljene klupe")).telo;
+  assert.equal((await prijaviProblem(kategorija.id)).status, 201);
+
+  const r = await izmeniKategoriju(kategorija.id, { aktivna: false });
+  assert.equal(r.status, 200);
+  assert.equal(r.telo.aktivna, false);
+  assert.equal(r.telo.naziv, "Polomljene klupe", "naziv se ne menja kad nije poslat");
+
+  assert.ok(!(await javneKategorije()).some((k) => k.id === kategorija.id), "javna lista nudi samo aktivne");
+  const odbijena = await prijaviProblem(kategorija.id);
+  assert.equal(odbijena.status, 400);
+  assert.equal(odbijena.telo.polja.kategorijaId, "Izabrana kategorija ne postoji");
+
+  const adminLista = await posalji("GET", "/admin/kategorije", null, admin);
+  assert.ok(adminLista.telo.some((k) => k.id === kategorija.id && k.aktivna === false));
+
+  const aktivirana = await izmeniKategoriju(kategorija.id, { aktivna: true });
+  assert.equal(aktivirana.telo.aktivna, true);
+  assert.equal((await prijaviProblem(kategorija.id)).status, 201);
+});
+
+test("US-17: izmena kategorije – neispravan broj 400, nepostojeća 404, prazno telo i neispravno aktivna 400", async () => {
+  for (const id of ["abc", "-1", "1.5"]) {
+    const r = await izmeniKategoriju(id, { naziv: "Bilo šta" });
+    assert.equal(r.status, 400, id);
+    assert.equal(r.telo.greska, "Neispravan broj kategorije");
+  }
+  const nepostojeca = await izmeniKategoriju(999999, { naziv: "Bilo šta" });
+  assert.equal(nepostojeca.status, 404);
+  assert.equal(nepostojeca.telo.greska, "Kategorija ne postoji");
+
+  const id = db.prepare("SELECT id FROM kategorija ORDER BY id LIMIT 1").get().id;
+  const pre = kategorijaIzBaze(id);
+  const prazno = await izmeniKategoriju(id, {});
+  assert.equal(prazno.status, 400);
+  assert.equal(prazno.telo.greska, "Nema podataka za izmenu");
+  for (const aktivna of ["ne", "false", 2, null]) {
+    const r = await izmeniKategoriju(id, { aktivna });
+    assert.equal(r.status, 400, JSON.stringify(aktivna));
+    assert.ok(r.telo.polja.aktivna);
+  }
+  assert.deepEqual(kategorijaIzBaze(id), pre);
+});
+
+test("US-17: nekorišćena kategorija se briše (204)", async () => {
+  const kategorija = (await novaKategorija("Privremena kategorija")).telo;
+
+  const r = await posalji("DELETE", `/admin/kategorije/${kategorija.id}`, null, admin);
+  assert.equal(r.status, 204);
+  assert.equal(r.tekst, "", "204 nema telo");
+  assert.equal(kategorijaIzBaze(kategorija.id), undefined);
+  assert.ok(!(await javneKategorije()).some((k) => k.id === kategorija.id));
+
+  const opet = await posalji("DELETE", `/admin/kategorije/${kategorija.id}`, null, admin);
+  assert.equal(opet.status, 404);
+  assert.equal(opet.telo.greska, "Kategorija ne postoji");
+
+  const los = await posalji("DELETE", "/admin/kategorije/abc", null, admin);
+  assert.equal(los.status, 400);
+  assert.equal(los.telo.greska, "Neispravan broj kategorije");
+});
+
+test("US-17: kategorija koja se koristi u prijavama ne može se obrisati (409) – predlaže se deaktivacija", async () => {
+  const kategorija = (await novaKategorija("Korišćena kategorija")).telo;
+  const prijava = await prijaviProblem(kategorija.id);
+  assert.equal(prijava.status, 201);
+
+  const r = await posalji("DELETE", `/admin/kategorije/${kategorija.id}`, null, admin);
+  assert.equal(r.status, 409);
+  assert.match(r.telo.greska, /deaktivirajte/);
+  assert.deepEqual({ ...kategorijaIzBaze(kategorija.id) }, { id: kategorija.id, naziv: "Korišćena kategorija", aktivna: 1 });
+  assert.equal((await posalji("GET", `/prijave/${prijava.telo.id}`, null, gradjanin)).status, 200);
+
+  // I deaktivirana kategorija sa prijavama ostaje zaštićena od brisanja
+  await izmeniKategoriju(kategorija.id, { aktivna: false });
+  const deaktivirana = await posalji("DELETE", `/admin/kategorije/${kategorija.id}`, null, admin);
+  assert.equal(deaktivirana.status, 409);
+  assert.ok(kategorijaIzBaze(kategorija.id));
+});
+
+test("US-17: javna lista kategorija ostaje kakva jeste – samo aktivne, samo id i naziv", async () => {
+  const javne = await javneKategorije();
+  const aktivne = db.prepare("SELECT id, naziv FROM kategorija WHERE aktivna = 1 ORDER BY naziv").all();
+  assert.deepEqual(javne, aktivne.map((k) => ({ ...k })));
+  for (const k of javne) assert.deepEqual(Object.keys(k), ["id", "naziv"]);
 });
