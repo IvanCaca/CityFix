@@ -164,3 +164,87 @@ Content-Type: application/json
 ### Građanin vidi da je prijava odbijena i razlog odbijanja (US-04, US-09)
 GET {{baseUrl}}/prijave/{{drugaPrijava.response.body.id}}
 Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+
+# ===========================================================================
+# Administrator (US-10)
+# Nalog admin/admin123 postoji posle `npm run db:seed`.
+# Zahtevi su poređani tako da se mogu slati redom odozgo nadole.
+# ===========================================================================
+
+### Prijava administratora na sistem – čuva token (US-16)
+# @name prijavaAdmina
+POST {{baseUrl}}/auth/prijava
+Content-Type: application/json
+
+{
+  "korisnickoIme": "admin",
+  "lozinka": "admin123"
+}
+
+### Lista svih korisničkih naloga, po prezimenu pa imenu (US-10)
+GET {{baseUrl}}/admin/korisnici
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Lista sa filterima: aktivni službenici čije ime, prezime, korisničko ime ili e-mail sadrži „marko” (US-10)
+GET {{baseUrl}}/admin/korisnici?uloga=SLUZBENIK&aktivan=1&pretraga=marko
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Administrator pravi nalog službenika (US-10)
+# Pri ponovnom pokretanju vraća 409 (ime je zauzeto) – to je u redu, nalog već postoji.
+# @name noviSluzbenik
+POST {{baseUrl}}/admin/korisnici
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+Content-Type: application/json
+
+{
+  "ime": "Jelena",
+  "prezime": "Jelić",
+  "korisnickoIme": "jelena",
+  "email": "jelena@cityfix.test",
+  "lozinka": "sluzbenik123",
+  "uloga": "SLUZBENIK"
+}
+
+### Izmena podataka naloga – menja se samo ono što je poslato (US-10)
+# Ako je prethodni zahtev vratio 409, ovde umesto {{noviSluzbenik.response.body.id}}
+# upišite id naloga „jelena” iz liste korisnika.
+PATCH {{baseUrl}}/admin/korisnici/{{noviSluzbenik.response.body.id}}
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+Content-Type: application/json
+
+{
+  "prezime": "Jelić Marković",
+  "email": "jelena.markovic@cityfix.test"
+}
+
+### Deaktiviranje naloga – korisnik odmah gubi pristup, i sa već izdatim tokenom (US-10)
+PATCH {{baseUrl}}/admin/korisnici/{{noviSluzbenik.response.body.id}}
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+Content-Type: application/json
+
+{
+  "aktivan": false
+}
+
+### Ponovno aktiviranje naloga (US-10)
+PATCH {{baseUrl}}/admin/korisnici/{{noviSluzbenik.response.body.id}}
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+Content-Type: application/json
+
+{
+  "aktivan": true
+}
+
+### Zaštita od zaključavanja – administrator ne može sebe da deaktivira, očekivano 400 (US-10)
+PATCH {{baseUrl}}/admin/korisnici/{{prijavaAdmina.response.body.korisnik.id}}
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+Content-Type: application/json
+
+{
+  "aktivan": false
+}
+
+### Građanin nema pristup administraciji – očekivano 403 (US-10)
+GET {{baseUrl}}/admin/korisnici
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}

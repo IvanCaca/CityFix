@@ -142,11 +142,8 @@ const UPIT_PRIJAVE = `
   LEFT JOIN sluzba s ON s.id = p.sluzba_id
 `;
 
-// Ugrađeni LOWER i LIKE u SQLite-u menjaju samo engleska slova (Č i č nisu isto),
-// pa za pretragu koristimo JavaScript, koji ispravno radi i sa č, ć, š, ž, đ.
-db.function("mala_slova", { deterministic: true }, (tekst) =>
-  tekst === null ? null : String(tekst).toLocaleLowerCase("sr")
-);
+// Za pretragu se koristi SQL funkcija mala_slova (definisana u db/index.js),
+// jer ugrađeni LOWER i LIKE ne rade sa č, ć, š, ž, đ.
 
 // Prijava u obliku koji šaljemo frontendu
 function javnaPrijava(p) {
