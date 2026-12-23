@@ -19,6 +19,13 @@ db.exec("PRAGMA journal_mode = WAL;");
 db.exec("PRAGMA foreign_keys = ON;");
 db.exec(fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8"));
 
+// Ugrađeni LOWER i LIKE u SQLite-u menjaju samo engleska slova (Č i č nisu isto),
+// pa za pretragu koristimo JavaScript, koji ispravno radi i sa č, ć, š, ž, đ.
+// Upotreba u upitu: instr(mala_slova(naslov), ?) > 0  (US-08, US-10, US-17)
+db.function("mala_slova", { deterministic: true }, (tekst) =>
+  tekst === null ? null : String(tekst).toLocaleLowerCase("sr")
+);
+
 // Izvršava više upita kao jednu celinu: ili prođu svi, ili nijedan.
 // Primer: transakcija(() => { promeniStatus(); upisiIstoriju(); });
 export function transakcija(fn) {

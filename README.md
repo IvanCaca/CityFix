@@ -16,9 +16,11 @@ cityfix/
 │   ├── src/
 │   │   ├── index.js     pokreće server
 │   │   ├── app.js       registracija svih ruta
+│   │   ├── validacija.js  zajednička provera podataka o korisniku (US-01, US-10)
 │   │   ├── routes/
 │   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
-│   │   │   └── prijave.js   prijave problema (US-02, US-04, US-08, US-09, US-12)
+│   │   │   ├── prijave.js   prijave problema (US-02, US-04, US-08, US-09, US-12)
+│   │   │   └── admin.js     administracija naloga i kategorija (US-10, US-17)
 │   │   ├── middleware/
 │   │   │   └── auth.js      provera tokena i uloge
 │   │   └── db/
@@ -120,6 +122,13 @@ Tabele za kasnije priče (fotografija, komentar, glas, ocena, obaveštenje) doda
 | GET | `/api/prijave/:id` | građanin (samo svoja), službenik, admin | US-04, US-08: detalji prijave sa istorijom statusa |
 | PATCH | `/api/prijave/:id/status` | službenik, admin | US-09: promena statusa (uz razlog kod odbijanja) |
 | PATCH | `/api/prijave/:id/sluzba` | službenik, admin | US-12: dodela prijave nadležnoj službi |
+| GET | `/api/admin/korisnici` | admin | US-10: lista naloga (filteri `?uloga=&aktivan=&pretraga=`) |
+| POST | `/api/admin/korisnici` | admin | US-10: novi nalog sa izabranom ulogom |
+| PATCH | `/api/admin/korisnici/:id` | admin | US-10: izmena podataka, uloge, aktiviranje i deaktiviranje |
+| GET | `/api/admin/kategorije` | admin | US-17: sve kategorije, i neaktivne, sa brojem prijava |
+| POST | `/api/admin/kategorije` | admin | US-17: nova kategorija |
+| PATCH | `/api/admin/kategorije/:id` | admin | US-17: promena naziva, aktiviranje i deaktiviranje |
+| DELETE | `/api/admin/kategorije/:id` | admin | US-17: brisanje kategorije koju ne koristi nijedna prijava |
 
 ### Registracija – `POST /api/auth/registracija`
 ```json
@@ -263,13 +272,95 @@ Samo SLUZBENIK i ADMIN. `sluzbaId` je id iz `GET /api/sluzbe` (broj ili broj kao
 
 Pravila: prijava se može ponovo dodeliti drugoj službi (tada se osvežava `dodeljena`). Ponovni izbor iste službe ne menja ništa. Dodela ne menja status prijave.
 
-Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`) su u UTC, u formatu `YYYY-MM-DD HH:MM:SS`. Za prikaz u lokalnom vremenu: `new Date(vreme.replace(" ", "T") + "Z")`.
+### Administracija (US-10, US-17)
+Sve rute ispod `/api/admin` su **samo za ulogu ADMIN**: bez tokena `401`, građanin i službenik `403`. Nijedan odgovor ne sadrži lozinku ni njen hash.
+
+#### Lista naloga – `GET /api/admin/korisnici` (US-10)
+Opcioni filteri se mogu kombinovati (prazan filter = sve):
+- `uloga` – `GRADJANIN`, `SLUZBENIK` ili `ADMIN`; drugo → `400`.
+- `aktivan` – `1` (aktivni) ili `0` (deaktivirani); drugo → `400`.
+- `pretraga` – traži u imenu, prezimenu, korisničkom imenu i e-mailu (velika/mala slova nisu bitna, radi i sa č, ć, š, ž, đ).
+
+Lista je poređana po prezimenu, pa po imenu (srpska latinica: c, č, ć, d, dž, đ …). Primer: `GET /api/admin/korisnici?uloga=SLUZBENIK&aktivan=1&pretraga=marko`
+```json
+[
+  {
+    "id": 2, "ime": "Marko", "prezime": "Službenik", "korisnickoIme": "sluzbenik",
+    "email": "sluzbenik@cityfix.test", "uloga": "SLUZBENIK", "aktivan": true,
+    "kreiran": "2026-12-16 09:00:00", "brojPrijava": 0
+  }
+]
+```
+`brojPrijava` – koliko je prijava problema taj korisnik podneo.
+
+#### Novi nalog – `POST /api/admin/korisnici` (US-10)
+Isto telo kao registracija, plus obavezna `uloga`:
+```json
+{ "ime": "Jelena", "prezime": "Jelić", "korisnickoIme": "jelena", "email": "jelena@cityfix.test", "lozinka": "sluzbenik123", "uloga": "SLUZBENIK" }
+```
+- `201` – nov nalog u istom obliku kao element liste (uvek je aktivan).
+- `400` / `409 { "greska": "...", "polja": { ... } }` – **ista pravila i iste poruke kao registracija**, plus `polja.uloga` („Uloga je obavezna” ili nepoznata uloga).
+
+#### Izmena naloga – `PATCH /api/admin/korisnici/:id` (US-10)
+Šalje se bilo šta od `ime`, `prezime`, `email`, `uloga`, `aktivan` – menja se samo ono što je poslato, uz ista pravila kao kod registracije:
+```json
+{ "prezime": "Jelić Marković", "email": "jelena.markovic@cityfix.test" }
+```
+```json
+{ "aktivan": false }
+```
+- `200` – ažuriran nalog u istom obliku kao element liste.
+- `400 { "greska": "Proverite unete podatke", "polja": { ... } }` – neispravna vrednost; `korisnickoIme` i `lozinka` se ovde ne mogu menjati (ako su u telu → `400` sa porukom za to polje); `aktivan` je `true` ili `false`.
+- `400 { "greska": "Nema podataka za izmenu" }` – prazno telo.
+- `409` – e-mail koristi drugi nalog (`polja.email`).
+- `400` zaštita od zaključavanja: „Ne možete deaktivirati sopstveni nalog”, „Ne možete sebi oduzeti ulogu administratora”, „U sistemu mora ostati bar jedan aktivan administrator”.
+- `400` neispravan broj korisnika, `404` korisnik ne postoji.
+
+Deaktiviran korisnik **odmah** gubi pristup: i njegov već izdat token dobija `401`, a nova prijava `403`. Promena uloge takođe važi odmah.
+
+#### Kategorije – `GET /api/admin/kategorije` (US-17)
+Sve kategorije, i neaktivne, po nazivu:
+```json
+[
+  { "id": 3, "naziv": "Divlje deponije", "aktivna": true, "brojPrijava": 4 },
+  { "id": 6, "naziv": "Neispravni hidranti", "aktivna": false, "brojPrijava": 0 }
+]
+```
+Javna ruta `GET /api/kategorije` (za formu prijave) i dalje vraća samo aktivne, kao `{ id, naziv }`.
+
+#### Nova kategorija – `POST /api/admin/kategorije` (US-17)
+```json
+{ "naziv": "Oštećeni hidranti" }
+```
+- `201 { "id": 6, "naziv": "Oštećeni hidranti", "aktivna": true, "brojPrijava": 0 }` – odmah se nudi u formi za prijavu problema.
+- `400 { "greska": "Proverite unete podatke", "polja": { "naziv": "..." } }` – naziv je obavezan, 2–60 znakova (razmaci na početku i kraju se brišu).
+- `409 { "greska": "Kategorija već postoji", "polja": { "naziv": "Kategorija sa ovim nazivom već postoji" } }` – velika/mala slova nisu bitna („divlje deponije” = „Divlje deponije”).
+
+#### Izmena kategorije – `PATCH /api/admin/kategorije/:id` (US-17)
+Šalje se `naziv`, `aktivna` (`true`/`false`) ili oba:
+```json
+{ "naziv": "Neispravni hidranti" }
+```
+```json
+{ "aktivna": false }
+```
+- `200` – kategorija u istom obliku kao u listi. Novi naziv se odmah vidi i na postojećim prijavama.
+- Deaktivirana kategorija nestaje iz `GET /api/kategorije` i više se ne može izabrati u `POST /api/prijave` (`polja.kategorijaId`), a postojeće prijave je zadržavaju.
+- `400` / `409` – ista pravila za naziv kao kod nove kategorije; `400 { "greska": "Nema podataka za izmenu" }` za prazno telo; `400` neispravan broj kategorije; `404` kategorija ne postoji.
+
+#### Brisanje kategorije – `DELETE /api/admin/kategorije/:id` (US-17)
+- `204` (bez tela) – kategorija je obrisana.
+- `409 { "greska": "Kategorija se koristi u prijavama (4) i ne može se obrisati. Umesto brisanja je deaktivirajte." }` – briše se samo kategorija bez ijedne prijave; ostale se deaktiviraju preko `PATCH`.
+- `400` neispravan broj kategorije, `404` kategorija ne postoji.
+
+Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`, `kreiran`) su u UTC, u formatu `YYYY-MM-DD HH:MM:SS`. Za prikaz u lokalnom vremenu: `new Date(vreme.replace(" ", "T") + "Z")`.
 
 ### Za frontend
 - Token sačuvati (npr. u `localStorage`) i slati uz svaki zahtev: `Authorization: Bearer <token>`.
 - Posle prijave izabrati ekrane prema `korisnik.uloga`: `GRADJANIN` → Moje prijave, `SLUZBENIK` → Pristigle prijave, `ADMIN` → admin panel.
 - Pri učitavanju aplikacije pozvati `GET /api/auth/ja`. Ako vrati `401`, obrisati token i poslati korisnika na prijavu.
 - Greške uvek dolaze kao `{ "greska": "poruka" }`.
+- Uspešan `DELETE` vraća `204` **bez tela** – tada ne pozivati `response.json()`.
 
 ## Ručno testiranje API-ja
 
@@ -278,4 +369,4 @@ Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`) su u UTC, u formatu `YYY
 3. Otvorite `server/api.http`.
 4. Kliknite **Send Request** iznad svakog zahteva, **redom odozgo nadole**. Tokeni i brojevi prijava se sami prenose iz prethodnih odgovora, a odgovor se otvara sa desne strane.
 
-Scenario prolazi kroz sve rute: registracija i prijava građanina → nova prijava → službenik pregleda, prihvata, dodeljuje službi i prebacuje u obradu → građanin vidi novi status i službu → odbijanje druge prijave sa razlogom.
+Scenario prolazi kroz sve rute: registracija i prijava građanina → nova prijava → službenik pregleda, prihvata, dodeljuje službi i prebacuje u obradu → građanin vidi novi status i službu → odbijanje druge prijave sa razlogom → administrator upravlja nalozima i kategorijama.

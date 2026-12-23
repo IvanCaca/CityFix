@@ -5,6 +5,7 @@ import express from "express";
 import { db } from "./db/index.js";
 import authRouter from "./routes/auth.js";
 import prijaveRouter from "./routes/prijave.js";
+import adminRouter from "./routes/admin.js";
 import { prijavljen, uloga } from "./middleware/auth.js";
 
 export const app = express();
@@ -31,6 +32,9 @@ app.use("/api/auth", authRouter);
 
 // US-02, US-04, US-08, US-09, US-12
 app.use("/api/prijave", prijaveRouter);
+
+// US-10, US-17 – samo administrator
+app.use("/api/admin", adminRouter);
 
 // Nepostojeća API ruta
 app.use("/api", (req, res) => {
