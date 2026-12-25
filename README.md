@@ -17,6 +17,7 @@ cityfix/
 │   │   ├── index.js     pokreće server
 │   │   ├── app.js       registracija svih ruta
 │   │   ├── validacija.js  zajednička provera podataka o korisniku (US-01, US-10)
+│   │   ├── fotografije.js prijem, provera i čuvanje fotografija bez EXIF/GPS (EN-04)
 │   │   ├── routes/
 │   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
 │   │   │   ├── prijave.js   prijave problema (US-02, US-04, US-08, US-09, US-12)
@@ -30,7 +31,7 @@ cityfix/
 │   │       └── index.js     konekcija ka bazi
 │   ├── test/            automatski testovi (npm test)
 │   ├── api.http         ručno testiranje API-ja (REST Client)
-│   └── data/            lokalna baza (ne ide na Git)
+│   └── data/            lokalna baza i fotografije u data/uploads/ (ne ide na Git)
 └── CONTRIBUTING.md      pravila rada u timu
 ```
 
@@ -75,7 +76,7 @@ Otvorite http://localhost:5173. Treba da piše „Baza: povezana” i da se vidi
 |---|---|
 | `npm run dev` | Pokreće server i restartuje ga pri svakoj izmeni koda |
 | `npm run db:seed` | Unosi početne podatke (može više puta, ne duplira) |
-| `npm run db:reset` | **Briše lokalnu bazu** i pravi je ponovo; koristiti posle izmene `schema.sql` |
+| `npm run db:reset` | **Briše lokalnu bazu i sve sačuvane fotografije** i pravi bazu ponovo; koristiti posle izmene `schema.sql` |
 | `npm test` | Pokreće automatske testove (koriste posebnu privremenu bazu) |
 
 ## Test nalozi (samo za razvoj)
@@ -97,13 +98,14 @@ Lozinke su u bazi sačuvane kao hash (bcrypt), nikad kao običan tekst.
 | `sluzba` | Nadležne službe | US-12 |
 | `prijava` | Prijava problema: naslov, opis, lokacija, status, dodeljena služba | US-02, US-04, US-08, US-09, US-12 |
 | `istorija_statusa` | Svaka promena statusa: ko, kada, iz kog u koji status | US-09 |
+| `fotografija` | Fotografija uz prijavu (najviše jedna): ime fajla na disku, dimenzije, veličina, da li je javna | EN-04, US-03 |
 
 Pravila koja baza sama proverava:
 - prijava mora imati adresu **ili** koordinate,
 - odbijena prijava mora imati razlog odbijanja,
 - status i uloga mogu imati samo dozvoljene vrednosti.
 
-Tabele za kasnije priče (fotografija, komentar, glas, ocena, obaveštenje) dodajemo kad te priče uđu u sprint.
+Tabele za kasnije priče (komentar, glas, ocena, obaveštenje) dodajemo kad te priče uđu u sprint.
 
 ## API (trenutno)
 
