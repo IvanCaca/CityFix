@@ -13,6 +13,7 @@ import {
   obrisiFotografiju,
   UPLOAD_DIR,
 } from "../fotografije.js";
+import { obavestiOPromeniStatusa, obavestiODodeliSluzbe } from "../obavestenja.js";
 
 const router = Router();
 
@@ -428,7 +429,9 @@ router.patch("/:id/status", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) 
     return res.status(400).json({ greska: "Proverite unete podatke", polja });
   }
 
-  const prijava = db.prepare("SELECT id, status FROM prijava WHERE id = ?").get(Number(req.params.id));
+  const prijava = db
+    .prepare("SELECT id, naslov, status, podnosilac_id FROM prijava WHERE id = ?")
+    .get(Number(req.params.id));
   if (!prijava) {
     return res.status(404).json({ greska: PORUKA_NE_POSTOJI });
   }
@@ -436,8 +439,8 @@ router.patch("/:id/status", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) 
     return res.status(400).json({ greska: "Prijava već ima taj status" });
   }
 
-  // Kriterijum: sistem čuva novi status i vreme promene. Izmena prijave i red
-  // u istoriji upisuju se zajedno – oba ili nijedan.
+  // Kriterijum: sistem čuva novi status i vreme promene. Izmena prijave, red
+  // u istoriji i obaveštenje podnosiocu (EN-05) upisuju se zajedno – sve ili ništa.
   // Razlog se čuva samo za odbijenu prijavu; za ostale statuse se briše.
   transakcija(() => {
     db.prepare(
@@ -456,6 +459,15 @@ router.patch("/:id/status", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) 
       STATUSI_SA_JAVNOM_FOTOGRAFIJOM.includes(status) ? 1 : 0,
       prijava.id
     );
+
+    // US-06: podnosilac dobija obaveštenje sa starim i novim statusom
+    obavestiOPromeniStatusa({
+      prijava,
+      stariStatus: prijava.status,
+      noviStatus: status,
+      razlog,
+      promenioId: req.korisnik.id,
+    });
   });
 
   res.json(detaljiPrijave(ucitajPrijavu(prijava.id), true));
@@ -476,15 +488,16 @@ router.patch("/:id/sluzba", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) 
   const s = req.body?.sluzbaId;
   const polja = {};
   let sluzbaId = null;
+  let izabrana;
   if (!poslato(s)) {
     polja.sluzbaId = "Služba je obavezna";
   } else {
     // Prihvatamo broj (2) ili broj kao tekst ("2"), jer select na formi šalje tekst
     if (Number.isInteger(s) || (typeof s === "string" && /^\d+$/.test(s))) sluzbaId = Number(s);
-    const postoji = sluzbaId !== null
-      ? db.prepare("SELECT id FROM sluzba WHERE id = ?").get(sluzbaId)
+    izabrana = sluzbaId !== null
+      ? db.prepare("SELECT id, naziv FROM sluzba WHERE id = ?").get(sluzbaId)
       : undefined;
-    if (!postoji) polja.sluzbaId = "Izabrana služba ne postoji";
+    if (!izabrana) polja.sluzbaId = "Izabrana služba ne postoji";
   }
 
   if (Object.keys(polja).length > 0) {
@@ -492,7 +505,7 @@ router.patch("/:id/sluzba", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) 
   }
 
   const prijava = db
-    .prepare("SELECT id, status, sluzba_id FROM prijava WHERE id = ?")
+    .prepare("SELECT id, naslov, status, sluzba_id, podnosilac_id FROM prijava WHERE id = ?")
     .get(Number(req.params.id));
   if (!prijava) {
     return res.status(404).json({ greska: PORUKA_NE_POSTOJI });
@@ -503,12 +516,18 @@ router.patch("/:id/sluzba", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) 
 
   // Kriterijum: sistem pamti kojoj je službi prijava dodeljena.
   // Promena dodele drugoj službi je dozvoljena. Ponovni izbor iste službe ne menja
-  // ništa, da bi vreme dodele ostalo ono prvo.
+  // ništa, da bi vreme dodele ostalo ono prvo – i tada se ne pravi ni obaveštenje.
+  // Dodela i obaveštenje podnosiocu (EN-05) upisuju se zajedno – oba ili nijedno.
   if (prijava.sluzba_id !== sluzbaId) {
-    db.prepare(
-      `UPDATE prijava SET sluzba_id = ?, dodeljena = datetime('now'), izmenjena = datetime('now')
-       WHERE id = ?`
-    ).run(sluzbaId, prijava.id);
+    transakcija(() => {
+      db.prepare(
+        `UPDATE prijava SET sluzba_id = ?, dodeljena = datetime('now'), izmenjena = datetime('now')
+         WHERE id = ?`
+      ).run(sluzbaId, prijava.id);
+
+      // US-06: podnosilac saznaje kojoj je službi prijava dodeljena
+      obavestiODodeliSluzbe({ prijava, sluzba: izabrana, promenioId: req.korisnik.id });
+    });
   }
 
   res.json(detaljiPrijave(ucitajPrijavu(prijava.id), true));

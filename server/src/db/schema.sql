@@ -88,6 +88,24 @@ CREATE TABLE IF NOT EXISTS fotografija (
   kreirana    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+-- EN-05, US-06: obaveštenje podnosiocu o promeni na njegovoj prijavi.
+-- Upisuje se u istoj transakciji sa promenom statusa ili dodelom službe.
+CREATE TABLE IF NOT EXISTS obavestenje (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  korisnik_id   INTEGER NOT NULL REFERENCES korisnik(id),         -- kome je namenjeno (podnosilac prijave)
+  prijava_id    INTEGER NOT NULL REFERENCES prijava(id) ON DELETE CASCADE,
+  tip           TEXT    NOT NULL
+                CHECK (tip IN ('PROMENA_STATUSA', 'DODELA_SLUZBE')),
+  stari_status  TEXT,                                             -- samo za PROMENA_STATUSA
+  novi_status   TEXT,
+  poruka        TEXT    NOT NULL,                                 -- gotov tekst za prikaz, pravi ga server
+  procitano     INTEGER NOT NULL DEFAULT 0,
+  kreirano      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Lista i brojač nepročitanih uvek traže obaveštenja jednog korisnika
+CREATE INDEX IF NOT EXISTS idx_obavestenje_korisnik ON obavestenje(korisnik_id, procitano);
+
 -- Tabele za kasnije sprintove dodajemo kada te priče uđu u sprint:
 -- komentar (US-07), glas (US-11),
--- oznaka_duplikata (US-13), ocena (US-15), obavestenje (US-06).
+-- oznaka_duplikata (US-13), ocena (US-15).
