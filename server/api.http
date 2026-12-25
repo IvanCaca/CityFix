@@ -66,6 +66,40 @@ Authorization: Bearer {{prijavaGradjanina.response.body.token}}
 GET {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}
 Authorization: Bearer {{prijavaGradjanina.response.body.token}}
 
+### Tekstualni fajl preimenovan u .jpg – očekivano 400 „Podržane su samo fotografije u formatu JPG i PNG” (US-03)
+POST {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}/fotografija
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+Content-Type: multipart/form-data; boundary=----CityFixGranica
+
+------CityFixGranica
+Content-Disposition: form-data; name="fotografija"; filename="slika.jpg"
+Content-Type: image/jpeg
+
+< ./api.http
+------CityFixGranica--
+
+### Građanin dodaje fotografiju uz prijavu – 201, javna: false (US-03, EN-04)
+# Primer slika ima EXIF i GPS podatke; sačuvana slika ih nema.
+# Pri ponovnom pokretanju za istu prijavu vraća 409 (već ima fotografiju).
+POST {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}/fotografija
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+Content-Type: multipart/form-data; boundary=----CityFixGranica
+
+------CityFixGranica
+Content-Disposition: form-data; name="fotografija"; filename="rupa.jpg"
+Content-Type: image/jpeg
+
+< ./test/primeri/rupa.jpg
+------CityFixGranica--
+
+### Građanin vidi svoju fotografiju – odgovor je slika (US-03)
+GET {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}/fotografija
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Detalji prijave sa fotografijom – fotografija.javna je false dok službenik ne pregleda prijavu (US-03)
+GET {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
 ### Prijava službenika na sistem – čuva token (US-16)
 # @name prijavaSluzbenika
 POST {{baseUrl}}/auth/prijava
@@ -93,7 +127,7 @@ Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
 GET {{baseUrl}}/sluzbe
 Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
 
-### Službenik prihvata prijavu (US-09)
+### Službenik prihvata prijavu – fotografija postaje javna, fotografija.javna: true (US-09, US-03)
 PATCH {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}/status
 Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
 Content-Type: application/json
@@ -101,6 +135,14 @@ Content-Type: application/json
 {
   "status": "PRIHVACENA"
 }
+
+### Službenik vidi fotografiju uz prijavu (US-03)
+GET {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}/fotografija
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Građanin ne može da obriše fotografiju posle pregleda – očekivano 409 (US-03)
+DELETE {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}/fotografija
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
 
 ### Brojači ponovo – „prihvaćene danas” je veće za 1 (US-08, US-09)
 GET {{baseUrl}}/prijave/brojaci

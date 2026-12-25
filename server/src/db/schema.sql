@@ -75,6 +75,19 @@ CREATE TABLE IF NOT EXISTS istorija_statusa (
 
 CREATE INDEX IF NOT EXISTS idx_istorija_prijava ON istorija_statusa(prijava_id);
 
+-- EN-04, US-03: fotografija uz prijavu – najviše jedna po prijavi.
+-- Sama slika je fajl na disku (folder UPLOAD_DIR); ovde se čuva samo ime fajla.
+CREATE TABLE IF NOT EXISTS fotografija (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  prijava_id  INTEGER NOT NULL UNIQUE REFERENCES prijava(id) ON DELETE CASCADE,
+  ime_fajla   TEXT    NOT NULL UNIQUE,             -- nasumično ime (UUID.jpg), nikad ime koje je poslao korisnik
+  sirina      INTEGER NOT NULL,                    -- u pikselima, posle obrade
+  visina      INTEGER NOT NULL,
+  velicina    INTEGER NOT NULL,                    -- u bajtovima, posle obrade
+  javna       INTEGER NOT NULL DEFAULT 0,          -- US-03: 1 tek kad službenik pregleda prijavu
+  kreirana    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Tabele za kasnije sprintove dodajemo kada te priče uđu u sprint:
--- fotografija (US-03), komentar (US-07), glas (US-11),
+-- komentar (US-07), glas (US-11),
 -- oznaka_duplikata (US-13), ocena (US-15), obavestenje (US-06).
