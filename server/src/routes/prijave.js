@@ -1,9 +1,18 @@
 // US-02 Prijavljivanje problema, US-04 Praćenje statusa prijave,
-// US-08 Pregled pristiglih prijava, US-09 Promena statusa prijave
-// i US-12 Dodeljivanje prijava nadležnim službama
+// US-08 Pregled pristiglih prijava, US-09 Promena statusa prijave,
+// US-12 Dodeljivanje prijava nadležnim službama i US-03 Dodavanje fotografije
 import { Router } from "express";
 import { db, transakcija } from "../db/index.js";
 import { prijavljen, uloga } from "../middleware/auth.js";
+import {
+  PORUKA_PREVELIK_FAJL,
+  NeispravnaFotografija,
+  prijemFotografije,
+  obradiFotografiju,
+  sacuvajFotografiju,
+  obrisiFotografiju,
+  UPLOAD_DIR,
+} from "../fotografije.js";
 
 const router = Router();
 
@@ -135,11 +144,14 @@ const UPIT_PRIJAVE = `
          p.kreirana, p.izmenjena,
          p.podnosilac_id, u.ime AS podnosilac_ime, u.prezime AS podnosilac_prezime,
          k.id AS kategorija_id, k.naziv AS kategorija_naziv,
-         s.id AS sluzba_id, s.naziv AS sluzba_naziv, p.dodeljena AS sluzba_dodeljena
+         s.id AS sluzba_id, s.naziv AS sluzba_naziv, p.dodeljena AS sluzba_dodeljena,
+         f.id AS fotografija_id, f.sirina AS fotografija_sirina, f.visina AS fotografija_visina,
+         f.javna AS fotografija_javna
   FROM prijava p
   JOIN korisnik u ON u.id = p.podnosilac_id
   JOIN kategorija k ON k.id = p.kategorija_id
   LEFT JOIN sluzba s ON s.id = p.sluzba_id
+  LEFT JOIN fotografija f ON f.prijava_id = p.id
 `;
 
 // Za pretragu se koristi SQL funkcija mala_slova (definisana u db/index.js),
@@ -170,6 +182,23 @@ function sluzba(p) {
   return p.sluzba_id ? { id: p.sluzba_id, naziv: p.sluzba_naziv } : null;
 }
 
+// US-03: fotografija uz prijavu – u detaljima ceo opis, u listama samo da li je ima.
+// Sama slika se dobija sa adrese iz `url` (uz token), nikad direktno sa diska.
+const urlFotografije = (prijavaId) => `/api/prijave/${prijavaId}/fotografija`;
+
+function fotografija(p) {
+  return p.fotografija_id
+    ? {
+        url: urlFotografije(p.id),
+        sirina: p.fotografija_sirina,
+        visina: p.fotografija_visina,
+        javna: Boolean(p.fotografija_javna),
+      }
+    : null;
+}
+
+const imaFotografiju = (p) => Boolean(p.fotografija_id);
+
 function nepoznatStatus(status) {
   return status !== undefined && status !== "" && !STATUSI.includes(status);
 }
@@ -177,6 +206,9 @@ function nepoznatStatus(status) {
 const PORUKA_NEPOZNAT_STATUS = `Nepoznat status. Dozvoljeni: ${STATUSI.join(", ")}`;
 const PORUKA_NEISPRAVAN_ID = "Neispravan broj prijave";
 const PORUKA_NE_POSTOJI = "Prijava ne postoji";
+
+// US-03: statusi posle kojih je fotografija javna (službenik je pregledao i prihvatio prijavu)
+const STATUSI_SA_JAVNOM_FOTOGRAFIJOM = ["PRIHVACENA", "U_OBRADI", "RESENA"];
 
 // US-09: dužina razloga odbijanja
 const MIN_DUZINA_RAZLOGA = 5;
@@ -210,6 +242,8 @@ function detaljiPrijave(p, zaSluzbenika) {
     razlogOdbijanja: p.razlog_odbijanja,
     // US-12: kojoj je službi prijava dodeljena i kada (null dok nije dodeljena)
     sluzba: p.sluzba_id ? { id: p.sluzba_id, naziv: p.sluzba_naziv, dodeljena: p.sluzba_dodeljena } : null,
+    // US-03: { url, sirina, visina, javna } ili null ako prijava nema fotografiju
+    fotografija: fotografija(p),
   };
 
   if (!zaSluzbenika) {
@@ -284,7 +318,14 @@ router.get("/", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) => {
     .prepare(`${UPIT_PRIJAVE} ${where} ORDER BY p.kreirana ASC, p.id ASC`)
     .all(...parametri);
 
-  res.json(prijave.map((p) => ({ ...javnaPrijava(p), podnosilac: podnosilac(p), sluzba: sluzba(p) })));
+  res.json(
+    prijave.map((p) => ({
+      ...javnaPrijava(p),
+      podnosilac: podnosilac(p),
+      sluzba: sluzba(p),
+      imaFotografiju: imaFotografiju(p),
+    }))
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -329,7 +370,7 @@ router.get("/moje", prijavljen, uloga("GRADJANIN"), (req, res) => {
         .prepare(`${UPIT_PRIJAVE} WHERE p.podnosilac_id = ? ORDER BY p.kreirana DESC, p.id DESC`)
         .all(req.korisnik.id);
 
-  res.json(prijave.map(javnaPrijava));
+  res.json(prijave.map((p) => ({ ...javnaPrijava(p), imaFotografiju: imaFotografiju(p) })));
 });
 
 // ---------------------------------------------------------------------------
@@ -408,6 +449,13 @@ router.patch("/:id/status", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) 
       `INSERT INTO istorija_statusa (prijava_id, stari_status, novi_status, promenio_id)
        VALUES (?, ?, ?, ?)`
     ).run(prijava.id, prijava.status, status, req.korisnik.id);
+
+    // US-03: fotografija postaje javna tek kad službenik pregleda i prihvati prijavu.
+    // Za odbijenu prijavu i prijavu vraćenu na čekanje fotografija nije javna.
+    db.prepare("UPDATE fotografija SET javna = ? WHERE prijava_id = ?").run(
+      STATUSI_SA_JAVNOM_FOTOGRAFIJOM.includes(status) ? 1 : 0,
+      prijava.id
+    );
   });
 
   res.json(detaljiPrijave(ucitajPrijavu(prijava.id), true));
@@ -464,6 +512,183 @@ router.patch("/:id/sluzba", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) 
   }
 
   res.json(detaljiPrijave(ucitajPrijavu(prijava.id), true));
+});
+
+// ===========================================================================
+// US-03: fotografija uz prijavu
+// Prijava se pravi kao JSON (POST /api/prijave), a fotografija se šalje posle,
+// posebnim zahtevom (multipart/form-data, polje „fotografija”).
+// Prijem, proveru formata, obradu i čuvanje na disku radi fotografije.js (EN-04).
+// ===========================================================================
+
+const PORUKA_SAMO_NA_CEKANJU = "Fotografija se može dodati ili obrisati samo dok prijava čeka pregled";
+const PORUKA_VEC_IMA_FOTOGRAFIJU = "Prijava već ima fotografiju. Obrišite je da biste dodali novu.";
+const PORUKA_NEMA_FOTOGRAFIJE = "Prijava nema fotografiju";
+
+function ucitajPrijavuSaFotografijom(id) {
+  return db
+    .prepare(
+      `SELECT p.id, p.status, p.podnosilac_id, f.ime_fajla
+       FROM prijava p
+       LEFT JOIN fotografija f ON f.prijava_id = p.id
+       WHERE p.id = ?`
+    )
+    .get(Number(id));
+}
+
+// Učitava prijavu prijavljenog građanina u req.prijava.
+// Tuđa i nepostojeća prijava daju isti odgovor (404), kao kod detalja prijave.
+function svojaPrijava(req, res, next) {
+  if (!ispravanId(req.params.id)) {
+    return res.status(400).json({ greska: PORUKA_NEISPRAVAN_ID });
+  }
+  const prijava = ucitajPrijavuSaFotografijom(req.params.id);
+  if (!prijava || prijava.podnosilac_id !== req.korisnik.id) {
+    return res.status(404).json({ greska: PORUKA_NE_POSTOJI });
+  }
+  req.prijava = prijava;
+  next();
+}
+
+// Zašto se prijavi ne može dodati fotografija – { status, greska } ili null ako može
+function preprekaZaNovuFotografiju(prijava) {
+  if (!prijava) return { status: 404, greska: PORUKA_NE_POSTOJI };
+  if (prijava.status !== "NA_CEKANJU") return { status: 409, greska: PORUKA_SAMO_NA_CEKANJU };
+  if (prijava.ime_fajla) return { status: 409, greska: PORUKA_VEC_IMA_FOTOGRAFIJU };
+  return null;
+}
+
+// Prima fajl (multer) i greške pri prijemu pretvara u 400 { greska, polja: { fotografija } }
+function primiFotografiju(req, res, next) {
+  prijemFotografije(req, res, (err) => {
+    if (!err) return next();
+    let poruka;
+    if (err.code === "LIMIT_FILE_SIZE") poruka = PORUKA_PREVELIK_FAJL;
+    else if (err.code === "LIMIT_FILE_COUNT") poruka = "Može se poslati samo jedna fotografija";
+    else if (err.code === "LIMIT_UNEXPECTED_FILE") poruka = "Fotografija se šalje u polju „fotografija”";
+    else poruka = "Zahtev sa fotografijom nije ispravan"; // npr. prekinut ili pokvaren multipart
+    res.status(400).json({ greska: poruka, polja: { fotografija: poruka } });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// US-03: POST /api/prijave/:id/fotografija – građanin dodaje fotografiju uz svoju prijavu
+// Telo: multipart/form-data sa poljem „fotografija” (JPG ili PNG, najviše 5 MB)
+// Odgovor: 201 { url, sirina, visina, javna: false }
+//          ili 400 { greska, polja } / 404 { greska } / 409 { greska }
+// ---------------------------------------------------------------------------
+router.post(
+  "/:id/fotografija",
+  prijavljen,
+  uloga("GRADJANIN"),
+  svojaPrijava,
+  // Prijava se proverava PRE prijema fajla, da se ne bi primalo 5 MB uzalud
+  (req, res, next) => {
+    const prepreka = preprekaZaNovuFotografiju(req.prijava);
+    if (prepreka) return res.status(prepreka.status).json({ greska: prepreka.greska });
+    next();
+  },
+  primiFotografiju,
+  async (req, res) => {
+    // Kriterijum: fotografija nije obavezna, ali ovaj zahtev bez fajla nema smisla
+    if (!req.file) {
+      return res
+        .status(400)
+        .json({ greska: "Proverite unete podatke", polja: { fotografija: "Fotografija je obavezna" } });
+    }
+
+    // Kriterijum: prihvataju se samo JPG i PNG – za ostalo se prikazuje greška
+    let obradjena;
+    try {
+      obradjena = await obradiFotografiju(req.file.buffer);
+    } catch (e) {
+      if (!(e instanceof NeispravnaFotografija)) throw e;
+      return res.status(400).json({ greska: e.message, polja: { fotografija: e.message } });
+    }
+
+    const prijavaId = req.prijava.id;
+    const imeFajla = await sacuvajFotografiju(obradjena.podaci);
+
+    // Dok se slika obrađivala, prijava se mogla promeniti (drugi zahtev je već dodao
+    // fotografiju ili ju je službenik pregledao), pa se pre upisa proverava ponovo.
+    // Ako upis u bazu ne uspe, fajl se briše – na disku ne sme ostati fajl bez reda u bazi.
+    let prepreka;
+    try {
+      prepreka = preprekaZaNovuFotografiju(ucitajPrijavuSaFotografijom(prijavaId));
+      if (!prepreka) {
+        db.prepare(
+          `INSERT INTO fotografija (prijava_id, ime_fajla, sirina, visina, velicina, javna)
+           VALUES (?, ?, ?, ?, ?, 0)`
+        ).run(prijavaId, imeFajla, obradjena.sirina, obradjena.visina, obradjena.velicina);
+      }
+    } catch (e) {
+      await obrisiFotografiju(imeFajla);
+      throw e;
+    }
+    if (prepreka) {
+      await obrisiFotografiju(imeFajla);
+      return res.status(prepreka.status).json({ greska: prepreka.greska });
+    }
+
+    // Kriterijum: fotografija je vezana za prijavu, ali nije javna dok je službenik ne pregleda
+    res.status(201).json({
+      url: urlFotografije(prijavaId),
+      sirina: obradjena.sirina,
+      visina: obradjena.visina,
+      javna: false,
+    });
+  }
+);
+
+// ---------------------------------------------------------------------------
+// US-03: GET /api/prijave/:id/fotografija – sama slika (image/jpeg)
+// Pristup kao za detalje prijave: građanin samo za svoju, službenik i admin za svaku.
+// Odgovor: 200 slika  ili  400/404 { greska }
+// ---------------------------------------------------------------------------
+router.get("/:id/fotografija", prijavljen, (req, res, next) => {
+  if (!ispravanId(req.params.id)) {
+    return res.status(400).json({ greska: PORUKA_NEISPRAVAN_ID });
+  }
+  const prijava = ucitajPrijavuSaFotografijom(req.params.id);
+  if (!prijava || (req.korisnik.uloga === "GRADJANIN" && prijava.podnosilac_id !== req.korisnik.id)) {
+    return res.status(404).json({ greska: PORUKA_NE_POSTOJI });
+  }
+  if (!prijava.ime_fajla) {
+    return res.status(404).json({ greska: PORUKA_NEMA_FOTOGRAFIJE });
+  }
+
+  // Slika nije javna – pregledač je sme čuvati samo za ovog korisnika i mora proveriti da li se promenila
+  res.set("Cache-Control", "private, no-cache");
+  res.set("X-Content-Type-Options", "nosniff");
+  // Content-Type image/jpeg se postavlja po ekstenziji .jpg; fajl se traži samo u UPLOAD_DIR
+  res.sendFile(prijava.ime_fajla, { root: UPLOAD_DIR }, (err) => {
+    if (!err || res.headersSent) return;
+    if (err.code === "ENOENT") return res.status(404).json({ greska: PORUKA_NEMA_FOTOGRAFIJE });
+    next(err);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// US-03: DELETE /api/prijave/:id/fotografija – građanin briše fotografiju sa svoje prijave
+// Odgovor: 204 (bez tela)  ili  400/404/409 { greska }
+// ---------------------------------------------------------------------------
+router.delete("/:id/fotografija", prijavljen, uloga("GRADJANIN"), svojaPrijava, async (req, res) => {
+  if (!req.prijava.ime_fajla) {
+    return res.status(404).json({ greska: PORUKA_NEMA_FOTOGRAFIJE });
+  }
+  if (req.prijava.status !== "NA_CEKANJU") {
+    return res.status(409).json({ greska: PORUKA_SAMO_NA_CEKANJU });
+  }
+
+  // Prvo red u bazi (od njega zavisi šta korisnik vidi), pa fajl sa diska
+  db.prepare("DELETE FROM fotografija WHERE prijava_id = ?").run(req.prijava.id);
+  try {
+    await obrisiFotografiju(req.prijava.ime_fajla);
+  } catch (e) {
+    // Fotografija je za korisnika već obrisana; zaostali fajl ne sme da obori zahtev
+    console.error(`Fajl ${req.prijava.ime_fajla} nije obrisan:`, e);
+  }
+  res.status(204).end();
 });
 
 export default router;

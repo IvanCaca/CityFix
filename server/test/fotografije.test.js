@@ -288,3 +288,446 @@ test("EN-04: npm run db:reset briše i folder sa fotografijama", () => {
   assert.ok(!fs.existsSync(path.join(uploadDir, "stara.jpg")), "stara fotografija mora biti obrisana");
   assert.ok(fs.existsSync(path.join(folder, "reset.db")), "baza je napravljena ponovo");
 });
+
+// ---------------------------- US-03 ----------------------------
+
+// Nova prijava (JSON, kao i do sada) – vraća id
+async function novaPrijava(token = vesna, naslov = "Rupa na kolovozu") {
+  const r = await posalji(
+    "POST",
+    "/prijave",
+    { naslov, opis: `Opis: ${naslov}`, kategorijaId, adresa: "Bulevar oslobođenja 10" },
+    token
+  );
+  assert.equal(r.status, 201);
+  return r.telo.id;
+}
+
+// Šalje fajl kao multipart/form-data, kao forma u pregledaču
+async function posaljiFotografiju(id, sadrzaj, { token = vesna, ime = "slika.jpg", tip = "image/jpeg", polje = "fotografija" } = {}) {
+  const forma = new FormData();
+  if (sadrzaj !== null) forma.append(polje, new Blob([sadrzaj], { type: tip }), ime);
+  const odgovor = await fetch(`${url}/prijave/${id}/fotografija`, {
+    method: "POST",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: forma,
+  });
+  const tekst = await odgovor.text();
+  return { status: odgovor.status, telo: tekst ? JSON.parse(tekst) : null };
+}
+
+// Preuzima sliku – telo je Buffer kad je odgovor slika, inače JSON
+async function preuzmiFotografiju(id, token) {
+  const odgovor = await fetch(`${url}/prijave/${id}/fotografija`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  const tip = odgovor.headers.get("content-type") ?? "";
+  const telo = tip.startsWith("application/json")
+    ? await odgovor.json()
+    : Buffer.from(await odgovor.arrayBuffer());
+  return { status: odgovor.status, tip, zaglavlja: odgovor.headers, telo };
+}
+
+const obrisiFotografijuPrijave = (id, token = vesna) => posalji("DELETE", `/prijave/${id}/fotografija`, null, token);
+const promeniStatus = (id, telo, token = sluzbenik) => posalji("PATCH", `/prijave/${id}/status`, telo, token);
+
+const redFotografije = (prijavaId) => db.prepare("SELECT * FROM fotografija WHERE prijava_id = ?").get(prijavaId);
+const brojFotografija = () => db.prepare("SELECT COUNT(*) AS n FROM fotografija").get().n;
+
+// Prijava sa već dodatom fotografijom
+async function prijavaSaFotografijom(token = vesna) {
+  const id = await novaPrijava(token);
+  const r = await posaljiFotografiju(id, await slika(400, 300), { token });
+  assert.equal(r.status, 201);
+  return id;
+}
+
+// Proverava da neuspeo zahtev nije ništa sačuvao – ni red u bazi ni fajl na disku
+async function bezPromena(fn) {
+  const pre = { fajlovi: fajloviNaDisku(), redovi: brojFotografija() };
+  await fn();
+  assert.deepEqual({ fajlovi: fajloviNaDisku(), redovi: brojFotografija() }, pre, "ništa ne sme biti sačuvano");
+}
+
+test("US-03: prijava se može podneti i bez fotografije", async () => {
+  const id = await novaPrijava();
+
+  const detalji = await posalji("GET", `/prijave/${id}`, null, vesna);
+  assert.equal(detalji.status, 200);
+  assert.equal(detalji.telo.fotografija, null);
+
+  const moje = await posalji("GET", "/prijave/moje", null, vesna);
+  assert.equal(moje.telo.find((p) => p.id === id).imaFotografiju, false);
+
+  const pristigle = await posalji("GET", "/prijave", null, sluzbenik);
+  assert.equal(pristigle.telo.find((p) => p.id === id).imaFotografiju, false);
+});
+
+test("US-03: građanin dodaje JPG fotografiju i ona se vezuje za prijavu", async () => {
+  const id = await novaPrijava();
+
+  const r = await posaljiFotografiju(id, await slika(800, 600), { ime: "moja-rupa.jpg" });
+  assert.equal(r.status, 201);
+  assert.deepEqual(r.telo, { url: `/api/prijave/${id}/fotografija`, sirina: 800, visina: 600, javna: false });
+
+  const red = redFotografije(id);
+  assert.equal(red.javna, 0);
+  assert.equal(red.sirina, 800);
+  assert.equal(red.visina, 600);
+  assert.match(red.ime_fajla, UUID_JPG, "ime fajla je nasumično, ne ono koje je poslao korisnik");
+  const naDisku = fs.readFileSync(path.join(UPLOAD_DIR, red.ime_fajla));
+  assert.equal(red.velicina, naDisku.length);
+  assert.equal((await sharp(naDisku).metadata()).format, "jpeg");
+});
+
+test("US-03: prihvata se i PNG fotografija (čuva se kao JPEG)", async () => {
+  const id = await novaPrijava();
+
+  const r = await posaljiFotografiju(id, await slika(500, 400, "png"), { ime: "slika.png", tip: "image/png" });
+  assert.equal(r.status, 201);
+  assert.equal(r.telo.sirina, 500);
+  const red = redFotografije(id);
+  assert.match(red.ime_fajla, /\.jpg$/);
+  assert.equal((await sharp(path.join(UPLOAD_DIR, red.ime_fajla)).metadata()).format, "jpeg");
+});
+
+test("US-03: format se proverava iz sadržaja – tekst preimenovan u .jpg se odbija, PNG sa pogrešnim imenom prihvata", async () => {
+  const id = await novaPrijava();
+
+  await bezPromena(async () => {
+    const r = await posaljiFotografiju(id, tekstualniFajl(), { ime: "slika.jpg", tip: "image/jpeg" });
+    assert.equal(r.status, 400);
+    assert.equal(r.telo.greska, "Podržane su samo fotografije u formatu JPG i PNG");
+  });
+
+  const r = await posaljiFotografiju(id, await slika(100, 100, "png"), { ime: "dokument.txt", tip: "text/plain" });
+  assert.equal(r.status, 201);
+});
+
+test("US-03: za nepodržan format ili pokvaren fajl prikazuje se greška (400) i ništa se ne čuva", async () => {
+  const id = await novaPrijava();
+  const cela = await slika(300, 300);
+  const neispravni = [
+    ["gif", await slika(20, 20, "gif"), "slika.gif", "image/gif"],
+    ["webp", await slika(20, 20, "webp"), "slika.webp", "image/webp"],
+    ["pdf", Buffer.from("%PDF-1.4\n%âãÏÓ\n"), "dokument.pdf", "application/pdf"],
+    ["prazan fajl", Buffer.alloc(0), "slika.jpg", "image/jpeg"],
+    ["odsečen JPG", cela.subarray(0, Math.floor(cela.length / 2)), "slika.jpg", "image/jpeg"],
+  ];
+
+  await bezPromena(async () => {
+    for (const [naziv, sadrzaj, ime, tip] of neispravni) {
+      const r = await posaljiFotografiju(id, sadrzaj, { ime, tip });
+      assert.equal(r.status, 400, naziv);
+      assert.equal(r.telo.greska, "Podržane su samo fotografije u formatu JPG i PNG", naziv);
+      assert.equal(r.telo.polja.fotografija, r.telo.greska, naziv);
+    }
+  });
+  assert.equal(redFotografije(id), undefined);
+});
+
+test("US-03: zahtev bez fajla → 400 sa polja.fotografija", async () => {
+  const id = await novaPrijava();
+
+  await bezPromena(async () => {
+    const praznaForma = await posaljiFotografiju(id, null);
+    assert.equal(praznaForma.status, 400);
+    assert.equal(praznaForma.telo.polja.fotografija, "Fotografija je obavezna");
+
+    const json = await posalji("POST", `/prijave/${id}/fotografija`, { fotografija: "slika.jpg" }, vesna);
+    assert.equal(json.status, 400);
+    assert.ok(json.telo.polja.fotografija);
+
+    const pogresnoPolje = await posaljiFotografiju(id, await slika(50, 50), { polje: "slika" });
+    assert.equal(pogresnoPolje.status, 400);
+    assert.ok(pogresnoPolje.telo.polja.fotografija);
+  });
+});
+
+test("US-03: fajl veći od 5 MB se odbija (400) sa porukom o najvećoj veličini", async () => {
+  const id = await novaPrijava();
+
+  await bezPromena(async () => {
+    const r = await posaljiFotografiju(id, Buffer.alloc(MAX_VELICINA_FOTOGRAFIJE + 1));
+    assert.equal(r.status, 400);
+    assert.equal(r.telo.greska, "Fotografija može imati najviše 5 MB");
+    assert.equal(r.telo.polja.fotografija, r.telo.greska);
+  });
+
+  // Prijava je i dalje upotrebljiva – ispravna fotografija prolazi
+  const ispravna = await posaljiFotografiju(id, await slika(100, 100));
+  assert.equal(ispravna.status, 201);
+});
+
+test("US-03: velika fotografija se smanjuje i u odgovoru su nove dimenzije", async () => {
+  const id = await novaPrijava();
+  const r = await posaljiFotografiju(id, await slika(4000, 3000, "png"), { ime: "velika.png", tip: "image/png" });
+  assert.equal(r.status, 201);
+  assert.equal(r.telo.sirina, 1920);
+  assert.equal(r.telo.visina, 1440);
+});
+
+test("US-03: fotografija sa telefona se čuva bez EXIF i GPS podataka i uspravljena", async () => {
+  const id = await novaPrijava();
+  const r = await posaljiFotografiju(id, await slikaSaTelefona());
+  assert.equal(r.status, 201);
+  assert.deepEqual([r.telo.sirina, r.telo.visina], [200, 300]);
+
+  const slikaSaServera = (await preuzmiFotografiju(id, vesna)).telo;
+  assert.equal((await sharp(slikaSaServera).metadata()).exif, undefined);
+  for (const trag of ["Exif", "TestTelefon", "WGS-84"]) assert.ok(!slikaSaServera.includes(trag), trag);
+});
+
+test("US-03: prijava može imati samo jednu fotografiju (409)", async () => {
+  const id = await prijavaSaFotografijom();
+  const prva = redFotografije(id);
+
+  await bezPromena(async () => {
+    const r = await posaljiFotografiju(id, await slika(60, 60));
+    assert.equal(r.status, 409);
+    assert.ok(r.telo.greska);
+  });
+  assert.deepEqual({ ...redFotografije(id) }, { ...prva });
+});
+
+test("US-03: dva istovremena zahteva za istu prijavu – sačuva se samo jedna fotografija", async () => {
+  const id = await novaPrijava();
+  const fajloviPre = fajloviNaDisku().length;
+
+  const odgovori = await Promise.all([
+    posaljiFotografiju(id, await slika(1500, 1500, "png"), { ime: "a.png", tip: "image/png" }),
+    posaljiFotografiju(id, await slika(1500, 1500, "png", "#00ff00"), { ime: "b.png", tip: "image/png" }),
+  ]);
+  assert.deepEqual(odgovori.map((r) => r.status).sort(), [201, 409]);
+  assert.equal(fajloviNaDisku().length, fajloviPre + 1, "višak fajla ne sme ostati na disku");
+});
+
+test("US-03: tuđa ili nepostojeća prijava → 404, neispravan broj → 400", async () => {
+  const tudja = await novaPrijava(gradjanin);
+
+  await bezPromena(async () => {
+    for (const id of [tudja, 999999]) {
+      const r = await posaljiFotografiju(id, await slika(50, 50));
+      assert.equal(r.status, 404, `prijava ${id}`);
+      assert.equal(r.telo.greska, "Prijava ne postoji");
+    }
+    for (const id of ["abc", "1.5", "-1"]) {
+      const r = await posaljiFotografiju(id, await slika(50, 50));
+      assert.equal(r.status, 400, `id ${id}`);
+    }
+  });
+});
+
+test("US-03: fotografija se dodaje samo dok prijava čeka pregled (inače 409)", async () => {
+  for (const [status, razlog] of [["PRIHVACENA"], ["U_OBRADI"], ["RESENA"], ["ODBIJENA", "Nije komunalni problem"]]) {
+    const id = await novaPrijava();
+    await promeniStatus(id, { status, razlog });
+
+    await bezPromena(async () => {
+      const r = await posaljiFotografiju(id, await slika(50, 50));
+      assert.equal(r.status, 409, status);
+      assert.ok(r.telo.greska);
+    });
+  }
+});
+
+test("US-03: službenik i admin ne dodaju fotografije (403), neprijavljen korisnik dobija 401", async () => {
+  const id = await novaPrijava();
+
+  await bezPromena(async () => {
+    for (const token of [sluzbenik, admin]) {
+      const r = await posaljiFotografiju(id, await slika(50, 50), { token });
+      assert.equal(r.status, 403);
+    }
+    const bezTokena = await posaljiFotografiju(id, await slika(50, 50), { token: null });
+    assert.equal(bezTokena.status, 401);
+  });
+});
+
+test("US-03: ako upis u bazu ne uspe, fajl se briše sa diska", async () => {
+  const id = await novaPrijava();
+  // Privremeni okidač koji obara svaki upis u tabelu fotografija
+  db.exec("CREATE TEMP TRIGGER pokvaren_upis BEFORE INSERT ON fotografija BEGIN SELECT RAISE(ABORT, 'test'); END;");
+  const ispis = console.error;
+  console.error = () => {}; // server ispisuje grešku – u testu je očekivana
+  try {
+    await bezPromena(async () => {
+      const r = await posaljiFotografiju(id, await slika(200, 200));
+      assert.equal(r.status, 500);
+      assert.ok(r.telo.greska);
+    });
+  } finally {
+    console.error = ispis;
+    db.exec("DROP TRIGGER pokvaren_upis");
+  }
+
+  const ponovo = await posaljiFotografiju(id, await slika(200, 200));
+  assert.equal(ponovo.status, 201);
+});
+
+test("US-03: GET vraća sliku (image/jpeg) podnosiocu, službeniku i adminu", async () => {
+  const id = await prijavaSaFotografijom();
+  const naDisku = fs.readFileSync(path.join(UPLOAD_DIR, redFotografije(id).ime_fajla));
+
+  for (const token of [vesna, sluzbenik, admin]) {
+    const r = await preuzmiFotografiju(id, token);
+    assert.equal(r.status, 200);
+    assert.equal(r.tip, "image/jpeg");
+    assert.deepEqual(r.telo, naDisku);
+    assert.match(r.zaglavlja.get("cache-control"), /private/);
+  }
+});
+
+test("US-03: GET – tuđa fotografija 404 za građanina, prijava bez fotografije 404, bez tokena 401", async () => {
+  const id = await prijavaSaFotografijom();
+
+  const tudja = await preuzmiFotografiju(id, gradjanin);
+  assert.equal(tudja.status, 404);
+  assert.equal(tudja.telo.greska, "Prijava ne postoji");
+
+  const bezFotografije = await preuzmiFotografiju(await novaPrijava(), vesna);
+  assert.equal(bezFotografije.status, 404);
+  assert.equal(bezFotografije.telo.greska, "Prijava nema fotografiju");
+
+  assert.equal((await preuzmiFotografiju(999999, sluzbenik)).status, 404);
+  assert.equal((await preuzmiFotografiju("abc", sluzbenik)).status, 400);
+  assert.equal((await preuzmiFotografiju(id, null)).status, 401);
+});
+
+test("US-03: GET – ako fajla nema na disku, odgovor je 404 (a ne greška servera)", async () => {
+  const id = await prijavaSaFotografijom();
+  fs.rmSync(path.join(UPLOAD_DIR, redFotografije(id).ime_fajla));
+
+  const r = await preuzmiFotografiju(id, sluzbenik);
+  assert.equal(r.status, 404);
+  assert.equal(r.telo.greska, "Prijava nema fotografiju");
+});
+
+test("US-03: podnosilac briše fotografiju dok prijava čeka pregled – briše se red i fajl (204)", async () => {
+  const id = await prijavaSaFotografijom();
+  const { ime_fajla } = redFotografije(id);
+
+  const r = await obrisiFotografijuPrijave(id);
+  assert.equal(r.status, 204);
+  assert.equal(r.telo, null);
+  assert.equal(redFotografije(id), undefined);
+  assert.ok(!fs.existsSync(path.join(UPLOAD_DIR, ime_fajla)), "fajl mora biti obrisan sa diska");
+
+  const detalji = await posalji("GET", `/prijave/${id}`, null, vesna);
+  assert.equal(detalji.telo.fotografija, null);
+
+  // Posle brisanja može se dodati nova fotografija
+  const nova = await posaljiFotografiju(id, await slika(120, 90));
+  assert.equal(nova.status, 201);
+});
+
+test("US-03: DELETE – tuđa 404, bez fotografije 404, posle pregleda 409, službenik 403, bez tokena 401", async () => {
+  const id = await prijavaSaFotografijom();
+  const pre = { ...redFotografije(id) };
+
+  assert.equal((await obrisiFotografijuPrijave(id, gradjanin)).status, 404);
+  assert.equal((await obrisiFotografijuPrijave(id, sluzbenik)).status, 403);
+  assert.equal((await obrisiFotografijuPrijave(id, admin)).status, 403);
+  assert.equal((await obrisiFotografijuPrijave(id, null)).status, 401);
+  assert.equal((await obrisiFotografijuPrijave(999999)).status, 404);
+  assert.equal((await obrisiFotografijuPrijave("abc")).status, 400);
+
+  const bezFotografije = await obrisiFotografijuPrijave(await novaPrijava());
+  assert.equal(bezFotografije.status, 404);
+  assert.equal(bezFotografije.telo.greska, "Prijava nema fotografiju");
+
+  await promeniStatus(id, { status: "PRIHVACENA" });
+  const posle = await obrisiFotografijuPrijave(id);
+  assert.equal(posle.status, 409);
+  assert.ok(posle.telo.greska);
+
+  assert.deepEqual({ ...redFotografije(id), javna: pre.javna }, pre, "fotografija je i dalje tu");
+  assert.ok(fs.existsSync(path.join(UPLOAD_DIR, pre.ime_fajla)));
+});
+
+test("US-03: fotografija nije javna dok službenik ne pregleda prijavu", async () => {
+  const id = await prijavaSaFotografijom();
+
+  // Otvaranje prijave nije pregled – ne menja ništa
+  const otvorena = await posalji("GET", `/prijave/${id}`, null, sluzbenik);
+  assert.equal(otvorena.telo.fotografija.javna, false);
+  assert.equal(redFotografije(id).javna, 0);
+
+  const r = await promeniStatus(id, { status: "PRIHVACENA" });
+  assert.equal(r.status, 200);
+  assert.equal(r.telo.fotografija.javna, true);
+  assert.equal(redFotografije(id).javna, 1);
+
+  const zaGradjanina = await posalji("GET", `/prijave/${id}`, null, vesna);
+  assert.equal(zaGradjanina.telo.fotografija.javna, true);
+});
+
+test("US-03: U_OBRADI i RESENA čine fotografiju javnom, a ODBIJENA ne", async () => {
+  for (const status of ["U_OBRADI", "RESENA"]) {
+    const id = await prijavaSaFotografijom();
+    const r = await promeniStatus(id, { status });
+    assert.equal(r.telo.fotografija.javna, true, status);
+    assert.equal(redFotografije(id).javna, 1, status);
+  }
+
+  const odbijena = await prijavaSaFotografijom();
+  const r = await promeniStatus(odbijena, { status: "ODBIJENA", razlog: "Nije komunalni problem" });
+  assert.equal(r.telo.fotografija.javna, false);
+  assert.equal(redFotografije(odbijena).javna, 0);
+});
+
+test("US-03: posle odbijanja ili vraćanja na čekanje fotografija više nije javna", async () => {
+  const id = await prijavaSaFotografijom();
+  await promeniStatus(id, { status: "PRIHVACENA" });
+  assert.equal(redFotografije(id).javna, 1);
+
+  await promeniStatus(id, { status: "ODBIJENA", razlog: "Duplikat prijave" });
+  assert.equal(redFotografije(id).javna, 0);
+
+  await promeniStatus(id, { status: "U_OBRADI" });
+  assert.equal(redFotografije(id).javna, 1);
+
+  await promeniStatus(id, { status: "NA_CEKANJU" });
+  assert.equal(redFotografije(id).javna, 0);
+});
+
+test("US-03: neuspela promena statusa ne menja javnost fotografije", async () => {
+  const id = await prijavaSaFotografijom();
+  const r = await promeniStatus(id, { status: "ODBIJENA" }); // nema razloga
+  assert.equal(r.status, 400);
+  const isti = await promeniStatus(id, { status: "NA_CEKANJU" });
+  assert.equal(isti.status, 400);
+  assert.equal(redFotografije(id).javna, 0);
+});
+
+test("US-03: detalji prijave imaju polje fotografija i za građanina i za službenika", async () => {
+  const id = await prijavaSaFotografijom();
+  const ocekivano = { url: `/api/prijave/${id}/fotografija`, sirina: 400, visina: 300, javna: false };
+
+  for (const token of [vesna, sluzbenik, admin]) {
+    const r = await posalji("GET", `/prijave/${id}`, null, token);
+    assert.deepEqual(r.telo.fotografija, ocekivano);
+  }
+
+  // Adresa iz polja url zaista vraća sliku
+  const slikaSaUrl = await fetch(`http://localhost:${server.address().port}${ocekivano.url}`, {
+    headers: { Authorization: `Bearer ${vesna}` },
+  });
+  assert.equal(slikaSaUrl.status, 200);
+  assert.equal(slikaSaUrl.headers.get("content-type"), "image/jpeg");
+});
+
+test("US-03: liste „Moje prijave” i „Pristigle prijave” imaju imaFotografiju", async () => {
+  const sa = await prijavaSaFotografijom();
+  const bez = await novaPrijava();
+
+  const moje = (await posalji("GET", "/prijave/moje", null, vesna)).telo;
+  assert.equal(moje.find((p) => p.id === sa).imaFotografiju, true);
+  assert.equal(moje.find((p) => p.id === bez).imaFotografiju, false);
+  assert.equal(moje.find((p) => p.id === sa).fotografija, undefined, "lista ne šalje ceo opis fotografije");
+
+  const pristigle = (await posalji("GET", "/prijave", null, sluzbenik)).telo;
+  assert.equal(pristigle.find((p) => p.id === sa).imaFotografiju, true);
+  assert.equal(pristigle.find((p) => p.id === bez).imaFotografiju, false);
+  assert.ok(pristigle.every((p) => typeof p.imaFotografiju === "boolean"));
+});

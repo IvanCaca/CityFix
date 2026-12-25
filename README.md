@@ -20,7 +20,7 @@ cityfix/
 │   │   ├── fotografije.js prijem, provera i čuvanje fotografija bez EXIF/GPS (EN-04)
 │   │   ├── routes/
 │   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
-│   │   │   ├── prijave.js   prijave problema (US-02, US-04, US-08, US-09, US-12)
+│   │   │   ├── prijave.js   prijave problema i fotografije (US-02, US-03, US-04, US-08, US-09, US-12)
 │   │   │   └── admin.js     administracija naloga i kategorija (US-10, US-17)
 │   │   ├── middleware/
 │   │   │   └── auth.js      provera tokena i uloge
@@ -124,6 +124,9 @@ Tabele za kasnije priče (komentar, glas, ocena, obaveštenje) dodajemo kad te p
 | GET | `/api/prijave/:id` | građanin (samo svoja), službenik, admin | US-04, US-08: detalji prijave sa istorijom statusa |
 | PATCH | `/api/prijave/:id/status` | službenik, admin | US-09: promena statusa (uz razlog kod odbijanja) |
 | PATCH | `/api/prijave/:id/sluzba` | službenik, admin | US-12: dodela prijave nadležnoj službi |
+| POST | `/api/prijave/:id/fotografija` | građanin (samo svoja) | US-03: dodavanje fotografije (JPG ili PNG, do 5 MB) |
+| GET | `/api/prijave/:id/fotografija` | građanin (samo svoja), službenik, admin | US-03: sama slika (`image/jpeg`) |
+| DELETE | `/api/prijave/:id/fotografija` | građanin (samo svoja) | US-03: brisanje fotografije dok prijava čeka pregled |
 | GET | `/api/admin/korisnici` | admin | US-10: lista naloga (filteri `?uloga=&aktivan=&pretraga=`) |
 | POST | `/api/admin/korisnici` | admin | US-10: novi nalog sa izabranom ulogom |
 | PATCH | `/api/admin/korisnici/:id` | admin | US-10: izmena podataka, uloge, aktiviranje i deaktiviranje |
@@ -274,6 +277,47 @@ Samo SLUZBENIK i ADMIN. `sluzbaId` je id iz `GET /api/sluzbe` (broj ili broj kao
 
 Pravila: prijava se može ponovo dodeliti drugoj službi (tada se osvežava `dodeljena`). Ponovni izbor iste službe ne menja ništa. Dodela ne menja status prijave.
 
+### Fotografija uz prijavu (US-03, EN-04)
+Fotografija nije obavezna. Prijava se pravi kao i do sada (`POST /api/prijave`, JSON), a fotografija se šalje **posle**, posebnim zahtevom. Prijava može imati najviše jednu fotografiju.
+
+#### Dodavanje – `POST /api/prijave/:id/fotografija`
+Samo GRADJANIN, za **svoju** prijavu dok je u statusu `NA_CEKANJU`. Telo je `multipart/form-data` sa fajlom u polju `fotografija`:
+```js
+const forma = new FormData();
+forma.append("fotografija", fajl);            // fajl iz <input type="file" accept="image/jpeg,image/png">
+await fetch(`/api/prijave/${id}/fotografija`, {
+  method: "POST",
+  headers: { Authorization: `Bearer ${token}` }, // Content-Type NE postavljati ručno – pregledač ga sam dodaje
+  body: forma,
+});
+```
+- `201 { "url": "/api/prijave/7/fotografija", "sirina": 1920, "visina": 1440, "javna": false }`
+- `400 { "greska": "Proverite unete podatke", "polja": { "fotografija": "Fotografija je obavezna" } }` – nije poslat fajl. Ako je fajl poslat u drugom polju, `400` sa porukom „Fotografija se šalje u polju „fotografija””.
+- `400 { "greska": "Podržane su samo fotografije u formatu JPG i PNG", "polja": { "fotografija": "..." } }` – drugi format ili pokvaren fajl.
+- `400 { "greska": "Fotografija može imati najviše 5 MB", "polja": { "fotografija": "..." } }`
+- `409` – prijava više nije `NA_CEKANJU` ili već ima fotografiju (prvo je obrisati).
+- `400` neispravan broj prijave, `404` prijava ne postoji ili je **tuđa**, `401`, `403` (službenik, admin).
+
+Šta server radi sa slikom (EN-04):
+- format se proverava iz **sadržaja** fajla, ne iz imena ili tipa – tekst preimenovan u `.jpg` se odbija, a PNG nazvan `slika.txt` prihvata;
+- slika se uspravlja prema orijentaciji sa telefona, smanjuje tako da duža strana bude najviše 1920 px (manje slike se ne uvećavaju) i čuva kao JPEG;
+- **EXIF i GPS podaci** (lokacija, model telefona, vreme snimanja) **se uklanjaju**;
+- fajl se čuva u folderu `UPLOAD_DIR` (podrazumevano `server/data/uploads`) pod nasumičnim imenom; `npm run db:reset` briše i ovaj folder.
+
+#### Prikaz – `GET /api/prijave/:id/fotografija`
+Vraća samu sliku (`Content-Type: image/jpeg`). Pristup kao za detalje prijave: građanin samo za svoju, službenik i admin za svaku. Pošto je potreban token, slika se ne može staviti direktno u `<img src>` – preuzeti je sa `fetch` i prikazati preko `URL.createObjectURL(await odgovor.blob())`.
+- `404 { "greska": "Prijava nema fotografiju" }`, `404` prijava ne postoji ili je tuđa, `400`, `401`.
+
+#### Brisanje – `DELETE /api/prijave/:id/fotografija`
+Samo GRADJANIN, za svoju prijavu dok je `NA_CEKANJU`. Briše se i zapis i fajl, pa se može dodati nova fotografija.
+- `204` (bez tela); `404` nema fotografije, prijava ne postoji ili je tuđa; `409` prijava više nije `NA_CEKANJU`; `400`, `401`, `403`.
+
+#### Gde se fotografija vidi
+- `GET /api/prijave/:id` (građanin, službenik, admin) i odgovori na `PATCH .../status` i `PATCH .../sluzba` imaju polje `"fotografija": { "url", "sirina", "visina", "javna" }` ili `null`.
+- U listama `GET /api/prijave/moje` i `GET /api/prijave` svaka prijava ima `"imaFotografiju": true/false`.
+
+**Javno tek posle pregleda:** `javna` je `false` dok službenik ne pregleda prijavu. Kad je prebaci u `PRIHVACENA`, `U_OBRADI` ili `RESENA`, fotografija postaje javna (`true`), u istoj transakciji sa promenom statusa. Za `ODBIJENA` i `NA_CEKANJU` je `false` (i ako je ranije bila javna). Javne rute za slike dolaze sa mapom (US-05).
+
 ### Administracija (US-10, US-17)
 Sve rute ispod `/api/admin` su **samo za ulogu ADMIN**: bez tokena `401`, građanin i službenik `403`. Nijedan odgovor ne sadrži lozinku ni njen hash.
 
@@ -371,4 +415,4 @@ Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`, `kreiran`) su u UTC, u f
 3. Otvorite `server/api.http`.
 4. Kliknite **Send Request** iznad svakog zahteva, **redom odozgo nadole**. Tokeni i brojevi prijava se sami prenose iz prethodnih odgovora, a odgovor se otvara sa desne strane.
 
-Scenario prolazi kroz sve rute: registracija i prijava građanina → nova prijava → službenik pregleda, prihvata, dodeljuje službi i prebacuje u obradu → građanin vidi novi status i službu → odbijanje druge prijave sa razlogom → administrator upravlja nalozima i kategorijama.
+Scenario prolazi kroz sve rute: registracija i prijava građanina → nova prijava sa fotografijom (primer slika je `server/test/primeri/rupa.jpg`) → službenik pregleda, prihvata, dodeljuje službi i prebacuje u obradu → građanin vidi novi status i službu → odbijanje druge prijave sa razlogom → administrator upravlja nalozima i kategorijama.
