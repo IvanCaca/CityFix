@@ -19,6 +19,7 @@ cityfix/
 │   │   ├── validacija.js  zajednička provera podataka o korisniku (US-01, US-10)
 │   │   ├── fotografije.js prijem, provera i čuvanje fotografija bez EXIF/GPS (EN-04)
 │   │   ├── obavestenja.js pravljenje obaveštenja pri promeni na prijavi (EN-05)
+│   │   ├── ogranicenja.js zaštita od spama: granice broja prijava, registracija i pokušaja prijave (EN-07)
 │   │   ├── routes/
 │   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
 │   │   │   ├── prijave.js   prijave problema, fotografije i oznake duplikata (US-02, US-03, US-04, US-08, US-09, US-12, US-13)
@@ -79,7 +80,7 @@ Otvorite http://localhost:5173. Treba da piše „Baza: povezana” i da se vidi
 | `npm run dev` | Pokreće server i restartuje ga pri svakoj izmeni koda |
 | `npm run db:seed` | Unosi početne podatke (može više puta, ne duplira) |
 | `npm run db:reset` | **Briše lokalnu bazu i sve sačuvane fotografije** i pravi bazu ponovo; koristiti posle izmene `schema.sql` |
-| `npm test` | Pokreće automatske testove (koriste posebnu privremenu bazu) |
+| `npm test` | Pokreće automatske testove (koriste posebnu privremenu bazu i veće granice EN-07 iz `test/ogranicenja.env`) |
 
 > **Posle spajanja grane EN-05/US-06 (obaveštenja)** svi članovi tima pokreću `npm run db:reset` u folderu `server` – dodata je nova tabela `obavestenje`.
 
@@ -156,6 +157,7 @@ Tabele za kasnije priče (komentar, glas, ocena) dodajemo kad te priče uđu u s
 - `201 { "id": 4 }` – uspešno
 - `400` (neispravni podaci) ili `409` (zauzeto ime ili e-mail):
   `{ "greska": "...", "polja": { "email": "E-mail adresa nije ispravna" } }`. Frontend prikazuje `polja.X` ispod odgovarajućeg polja.
+- `429 { "greska": "Sa ove adrese je napravljeno previše novih naloga. Pokušajte ponovo za N minuta." }` – vidi [Zaštita od zloupotrebe](#zaštita-od-zloupotrebe-en-07)
 
 Pravila (usklađena sa frontendom):
 - sva polja su obavezna; razmaci na početku i kraju se brišu kod imena, prezimena, korisničkog imena i e-maila,
@@ -173,6 +175,7 @@ Uloga je uvek GRADJANIN. Moguća polja u `polja`: `ime`, `prezime`, `korisnickoI
 - `200 { "token": "...", "korisnik": { "id", "ime", "prezime", "korisnickoIme", "uloga" } }`
 - `401 { "greska": "Pogrešno korisničko ime ili lozinka" }` – i kad je lozinka duža od 64 znaka
 - `403 { "greska": "Nalog je deaktiviran..." }`
+- `429 { "greska": "Previše neuspešnih pokušaja prijave. Pokušajte ponovo za N minuta." }` – posle 5 pogrešnih lozinki, vidi [Zaštita od zloupotrebe](#zaštita-od-zloupotrebe-en-07)
 
 ### Nova prijava problema – `POST /api/prijave` (US-02)
 Samo uloga GRADJANIN. Lokacija je adresa, tačka na mapi (`lat` i `lng`) ili oboje:
@@ -185,6 +188,7 @@ Samo uloga GRADJANIN. Lokacija je adresa, tačka na mapi (`lat` i `lng`) ili obo
 - `201 { "id": 7, "status": "NA_CEKANJU" }` – uspešno
 - `400 { "greska": "Proverite unete podatke", "polja": { "naslov": "...", "lokacija": "Unesite adresu ili označite lokaciju na mapi" } }`
 - `401` (nije prijavljen), `403` (službenik ili admin)
+- `429 { "greska": "Poslali ste previše prijava. Pokušajte ponovo za N minuta." }` – više od 10 prijava u sat vremena, vidi [Zaštita od zloupotrebe](#zaštita-od-zloupotrebe-en-07)
 
 Pravila: naslov 3–100 znakova, opis obavezan (do 2000), kategorija iz `GET /api/kategorije` (`kategorijaId` može biti broj ili broj kao tekst), adresa do 200 znakova, `lat` i `lng` se šalju **kao brojevi** (ne tekst), `lat` od -90 do 90, `lng` od -180 do 180. Moguća polja u `polja`: `naslov`, `opis`, `kategorijaId`, `adresa`, `lat`, `lng`, `lokacija`.
 
@@ -541,6 +545,57 @@ Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`, `kreiran`, `kreirano`) s
 - Pri učitavanju aplikacije pozvati `GET /api/auth/ja`. Ako vrati `401`, obrisati token i poslati korisnika na prijavu.
 - Greške uvek dolaze kao `{ "greska": "poruka" }`.
 - Uspešan `DELETE` vraća `204` **bez tela** – tada ne pozivati `response.json()`.
+- `429` znači „previše zahteva” – prikazati `greska` kao poruku (vidi ispod).
+
+## Zaštita od zloupotrebe (EN-07)
+
+Botovi i zlonamerni korisnici ne mogu da preplave sistem prijavama, masovno prave naloge ni da pogađaju lozinke. Ograničenja su u `server/src/ogranicenja.js`.
+
+### Šta je ograničeno
+
+| Šta | Granica | Po čemu se broji | Gde se pamti | `.env` |
+|---|---|---|---|---|
+| Nove prijave problema (`POST /api/prijave`) | 10 na sat | po nalogu, prijave iz poslednjih 60 minuta | u bazi – važi i posle restarta servera | `MAX_PRIJAVA_PO_SATU` |
+| Prijava na sistem (`POST /api/auth/prijava`) | posle 5 pogrešnih lozinki u 15 minuta ime je zaključano 15 minuta | po korisničkom imenu (velika i mala slova su isto ime) | u memoriji servera | `MAX_NEUSPESNIH_PRIJAVA`, `ZAKLJUCAVANJE_MINUTA` |
+| Registracija (`POST /api/auth/registracija`) | 5 novih naloga na sat | po IP adresi | u memoriji servera | `MAX_REGISTRACIJA_PO_SATU` |
+
+- Broji se „klizni prozor”: gleda se poslednjih 60 (ili 15) minuta od ovog trenutka, a ne pun sat na satu.
+- **Prijava na sistem:** dok traje zaključavanje, odbija se **i tačna lozinka**. Poruka je ista za postojeće i nepostojeće korisničko ime, pa ne otkriva da li nalog postoji. Uspešna prijava briše brojač pogrešnih pokušaja; posle isteka zaključavanja korisnik opet ima 5 pokušaja. Drugi korisnici (druga imena) nisu pogođeni.
+- **Registracija:** broje se samo napravljeni nalozi – neispravni ili zauzeti podaci se ne računaju.
+- Brojači u memoriji se brišu pri restartu servera, a stari unosi se sami čiste.
+- Granice se menjaju u `server/.env` (vidi `.env.example`) i važe posle restarta servera.
+
+> **Napomena za razvoj:** kad se aplikacija otvara preko klijenta (`npm run dev` u `client`), svi zahtevi stižu sa iste adrese (`localhost`), pa se registracije svih članova tima na istom računaru broje zajedno. Ako vam to smeta pri ručnom testiranju, u `server/.env` povećajte `MAX_REGISTRACIJA_PO_SATU`.
+
+### Odgovor
+
+```
+HTTP/1.1 429 Too Many Requests
+Retry-After: 840
+
+{ "greska": "Previše neuspešnih pokušaja prijave. Pokušajte ponovo za 14 minuta." }
+```
+
+- `Retry-After` – za koliko **sekundi** sme ponovo da se pokuša.
+- Poruke:
+  - nova prijava: „Poslali ste previše prijava. Pokušajte ponovo za N minuta.”
+  - prijava na sistem: „Previše neuspešnih pokušaja prijave. Pokušajte ponovo za N minuta.”
+  - registracija: „Sa ove adrese je napravljeno previše novih naloga. Pokušajte ponovo za N minuta.”
+
+### Kako frontend da prikaže poruku
+
+- Na status `429` prikazati `greska` **iznad forme** (ne ispod jednog polja – odgovor nema `polja`), isto kao druge opšte greške. Poruka je već na srpskom i kaže koliko treba čekati.
+- Uneti podaci ostaju u formi, da korisnik ne mora ponovo da ih kuca.
+- Po želji: dugme za slanje onemogućiti na `Retry-After` sekundi (`response.headers.get("Retry-After")`) i prikazati odbrojavanje.
+
+### Šta već štiti sistem od ranije
+
+- **Lozinke** se čuvaju kao bcrypt hash, nikad kao običan tekst (US-01); poruka „Pogrešno korisničko ime ili lozinka” ne otkriva koji nalozi postoje (US-16).
+- **JWT token i uloge:** svaka zaštićena ruta traži važeći token, a uloga se proverava na serveru (`prijavljen`, `uloga(...)`). Korisnik se uvek čita iz baze, pa deaktiviran nalog odmah gubi pristup (US-10, US-16).
+- **Tuđe prijave:** građanin za tuđu prijavu dobija `404`, isto kao za nepostojeću – ne saznaje ni da postoji (US-04, US-03, US-13).
+- **SQL injection:** svi upiti su parametrizovani (`?`), podaci korisnika se nikad ne lepe u tekst SQL upita.
+- **Fotografije:** prihvataju se samo JPG i PNG do 5 MB; slika se ponovo obrađuje i čuva pod nasumičnim imenom, bez EXIF i GPS podataka (lokacija, model telefona, vreme snimanja) (US-03, EN-04).
+- **Validacija** dužine i formata svih polja na serveru, bez obzira na proveru u frontendu.
 
 ## Ručno testiranje API-ja
 
