@@ -15,6 +15,7 @@ import {
   UPLOAD_DIR,
 } from "../fotografije.js";
 import { obavestiOPromeniStatusa, obavestiODodeliSluzbe } from "../obavestenja.js";
+import { previseZahteva, cekanjeZaNovuPrijavu } from "../ogranicenja.js";
 
 const router = Router();
 
@@ -95,9 +96,15 @@ function proveriNovuPrijavu(telo) {
 // ---------------------------------------------------------------------------
 // US-02: POST /api/prijave – građanin prijavljuje problem
 // Telo: { naslov, opis, kategorijaId, adresa }  i/ili  { ..., lat, lng }
-// Odgovor: 201 { id, status }  ili  400 { greska, polja }
+// Odgovor: 201 { id, status }  ili  400 { greska, polja }  ili  429 { greska } + Retry-After
 // ---------------------------------------------------------------------------
 router.post("/", prijavljen, uloga("GRADJANIN"), (req, res) => {
+  // EN-07: najviše MAX_PRIJAVA_PO_SATU novih prijava na sat po nalogu (broji se iz baze)
+  const cekanje = cekanjeZaNovuPrijavu(req.korisnik.id);
+  if (cekanje > 0) {
+    return previseZahteva(res, cekanje, "Poslali ste previše prijava.");
+  }
+
   const { podaci, polja } = proveriNovuPrijavu(req.body ?? {});
 
   if (Object.keys(polja).length > 0) {
