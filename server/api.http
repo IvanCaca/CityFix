@@ -209,6 +209,50 @@ Authorization: Bearer {{prijavaGradjanina.response.body.token}}
 
 
 # ===========================================================================
+# Obaveštenja (EN-05, US-06)
+# Službenik je u koracima iznad prihvatio prvu prijavu, dodelio je službi i prebacio
+# u obradu, a drugu odbio – za svaku od tih promena građanin je dobio obaveštenje.
+# ===========================================================================
+
+### Brojač nepročitanih obaveštenja za meni – očekivano { "neprocitana": 4 } pri prvom prolazu (US-06)
+GET {{baseUrl}}/obavestenja/broj
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Moja obaveštenja, najnovija prva – poruka, stari i novi status, prijava { id, naslov } (US-06)
+# @name mojaObavestenja
+GET {{baseUrl}}/obavestenja
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Samo nepročitana obaveštenja (US-06)
+GET {{baseUrl}}/obavestenja?neprocitana=1
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Građanin otvara najnovije obaveštenje – postaje pročitano, odgovor je obaveštenje sa procitano: true (US-06)
+PATCH {{baseUrl}}/obavestenja/{{mojaObavestenja.response.body.$[0].id}}/procitano
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Brojač ponovo – manji za 1 (US-06)
+GET {{baseUrl}}/obavestenja/broj
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Službenik ne može da označi tuđe obaveštenje – očekivano 404 (US-06)
+PATCH {{baseUrl}}/obavestenja/{{mojaObavestenja.response.body.$[0].id}}/procitano
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Službenik nema obaveštenja o promenama koje je sam napravio – prazna lista (US-06)
+GET {{baseUrl}}/obavestenja
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Građanin označava sva svoja obaveštenja kao pročitana – { "oznaceno": N } (US-06)
+PATCH {{baseUrl}}/obavestenja/procitana
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Brojač posle toga – { "neprocitana": 0 } (US-06)
+GET {{baseUrl}}/obavestenja/broj
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+
+# ===========================================================================
 # Administrator (US-10, US-17)
 # Nalog admin/admin123 postoji posle `npm run db:seed`.
 # Zahtevi su poređani tako da se mogu slati redom odozgo nadole.

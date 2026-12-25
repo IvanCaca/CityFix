@@ -18,10 +18,12 @@ cityfix/
 │   │   ├── app.js       registracija svih ruta
 │   │   ├── validacija.js  zajednička provera podataka o korisniku (US-01, US-10)
 │   │   ├── fotografije.js prijem, provera i čuvanje fotografija bez EXIF/GPS (EN-04)
+│   │   ├── obavestenja.js pravljenje obaveštenja pri promeni na prijavi (EN-05)
 │   │   ├── routes/
 │   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
 │   │   │   ├── prijave.js   prijave problema i fotografije (US-02, US-03, US-04, US-08, US-09, US-12)
-│   │   │   └── admin.js     administracija naloga i kategorija (US-10, US-17)
+│   │   │   ├── admin.js     administracija naloga i kategorija (US-10, US-17)
+│   │   │   └── obavestenja.js obaveštenja prijavljenog korisnika (US-06)
 │   │   ├── middleware/
 │   │   │   └── auth.js      provera tokena i uloge
 │   │   └── db/
@@ -79,6 +81,8 @@ Otvorite http://localhost:5173. Treba da piše „Baza: povezana” i da se vidi
 | `npm run db:reset` | **Briše lokalnu bazu i sve sačuvane fotografije** i pravi bazu ponovo; koristiti posle izmene `schema.sql` |
 | `npm test` | Pokreće automatske testove (koriste posebnu privremenu bazu) |
 
+> **Posle spajanja grane EN-05/US-06 (obaveštenja)** svi članovi tima pokreću `npm run db:reset` u folderu `server` – dodata je nova tabela `obavestenje`.
+
 ## Test nalozi (samo za razvoj)
 
 | Uloga | Korisničko ime | Lozinka |
@@ -99,13 +103,14 @@ Lozinke su u bazi sačuvane kao hash (bcrypt), nikad kao običan tekst.
 | `prijava` | Prijava problema: naslov, opis, lokacija, status, dodeljena služba | US-02, US-04, US-08, US-09, US-12 |
 | `istorija_statusa` | Svaka promena statusa: ko, kada, iz kog u koji status | US-09 |
 | `fotografija` | Fotografija uz prijavu (najviše jedna): ime fajla na disku, dimenzije, veličina, da li je javna | EN-04, US-03 |
+| `obavestenje` | Obaveštenje podnosiocu o promeni statusa ili dodeli službe: tip, stari i novi status, gotova poruka, da li je pročitano | EN-05, US-06 |
 
 Pravila koja baza sama proverava:
 - prijava mora imati adresu **ili** koordinate,
 - odbijena prijava mora imati razlog odbijanja,
 - status i uloga mogu imati samo dozvoljene vrednosti.
 
-Tabele za kasnije priče (komentar, glas, ocena, obaveštenje) dodajemo kad te priče uđu u sprint.
+Tabele za kasnije priče (komentar, glas, ocena) dodajemo kad te priče uđu u sprint.
 
 ## API (trenutno)
 
@@ -127,6 +132,10 @@ Tabele za kasnije priče (komentar, glas, ocena, obaveštenje) dodajemo kad te p
 | POST | `/api/prijave/:id/fotografija` | građanin (samo svoja) | US-03: dodavanje fotografije (JPG ili PNG, do 5 MB) |
 | GET | `/api/prijave/:id/fotografija` | građanin (samo svoja), službenik, admin | US-03: sama slika (`image/jpeg`) |
 | DELETE | `/api/prijave/:id/fotografija` | građanin (samo svoja) | US-03: brisanje fotografije dok prijava čeka pregled |
+| GET | `/api/obavestenja` | prijavljeni (samo svoja) | US-06: moja obaveštenja, najnovija prva, najviše 50 (filter `?neprocitana=1`) |
+| GET | `/api/obavestenja/broj` | prijavljeni (samo svoja) | US-06: broj nepročitanih, za brojač u meniju |
+| PATCH | `/api/obavestenja/:id/procitano` | prijavljeni (samo svoja) | US-06: označava jedno obaveštenje kao pročitano |
+| PATCH | `/api/obavestenja/procitana` | prijavljeni (samo svoja) | US-06: označava sva moja obaveštenja kao pročitana |
 | GET | `/api/admin/korisnici` | admin | US-10: lista naloga (filteri `?uloga=&aktivan=&pretraga=`) |
 | POST | `/api/admin/korisnici` | admin | US-10: novi nalog sa izabranom ulogom |
 | PATCH | `/api/admin/korisnici/:id` | admin | US-10: izmena podataka, uloge, aktiviranje i deaktiviranje |
@@ -264,7 +273,7 @@ Samo SLUZBENIK i ADMIN. Dozvoljeni statusi: `NA_CEKANJU`, `PRIHVACENA`, `U_OBRAD
 - `400 { "greska": "Proverite unete podatke", "polja": { "razlog": "..." } }` – kod `ODBIJENA` razlog je obavezan, 5–500 znakova (razmaci na početku i kraju se ne računaju).
 - `400 { "greska": "Prijava već ima taj status" }`, `400` neispravan broj prijave, `404` prijava ne postoji, `401`, `403` (građanin).
 
-Pravila: novi status, vreme izmene i red u istoriji (stari → novi status, ko je promenio) upisuju se zajedno. Za sve statuse osim `ODBIJENA` poslati razlog se ignoriše, a ranije upisan razlog se briše. Svaka promena u `PRIHVACENA` povećava brojač `prihvaceneDanas`.
+Pravila: novi status, vreme izmene, red u istoriji (stari → novi status, ko je promenio) i obaveštenje podnosiocu (EN-05) upisuju se zajedno. Za sve statuse osim `ODBIJENA` poslati razlog se ignoriše, a ranije upisan razlog se briše. Svaka promena u `PRIHVACENA` povećava brojač `prihvaceneDanas`.
 
 ### Dodela službi – `PATCH /api/prijave/:id/sluzba` (US-12)
 Samo SLUZBENIK i ADMIN. `sluzbaId` je id iz `GET /api/sluzbe` (broj ili broj kao tekst):
@@ -275,7 +284,7 @@ Samo SLUZBENIK i ADMIN. `sluzbaId` je id iz `GET /api/sluzbe` (broj ili broj kao
 - `400 { "greska": "Proverite unete podatke", "polja": { "sluzbaId": "..." } }` – služba nije izabrana ili ne postoji.
 - `400 { "greska": "Odbijenoj prijavi ne može se dodeliti služba" }`, `400` neispravan broj prijave, `404` prijava ne postoji, `401`, `403` (građanin).
 
-Pravila: prijava se može ponovo dodeliti drugoj službi (tada se osvežava `dodeljena`). Ponovni izbor iste službe ne menja ništa. Dodela ne menja status prijave.
+Pravila: prijava se može ponovo dodeliti drugoj službi (tada se osvežava `dodeljena`). Ponovni izbor iste službe ne menja ništa (ni obaveštenje se ne pravi). Dodela ne menja status prijave. Svaka stvarna dodela pravi obaveštenje podnosiocu (EN-05), u istoj transakciji.
 
 ### Fotografija uz prijavu (US-03, EN-04)
 Fotografija nije obavezna. Prijava se pravi kao i do sada (`POST /api/prijave`, JSON), a fotografija se šalje **posle**, posebnim zahtevom. Prijava može imati najviše jednu fotografiju.
@@ -317,6 +326,55 @@ Samo GRADJANIN, za svoju prijavu dok je `NA_CEKANJU`. Briše se i zapis i fajl, 
 - U listama `GET /api/prijave/moje` i `GET /api/prijave` svaka prijava ima `"imaFotografiju": true/false`.
 
 **Javno tek posle pregleda:** `javna` je `false` dok službenik ne pregleda prijavu. Kad je prebaci u `PRIHVACENA`, `U_OBRADI` ili `RESENA`, fotografija postaje javna (`true`), u istoj transakciji sa promenom statusa. Za `ODBIJENA` i `NA_CEKANJU` je `false` (i ako je ranije bila javna). Javne rute za slike dolaze sa mapom (US-05).
+
+### Obaveštenja (EN-05, US-06)
+Kad službenik ili admin promeni status prijave (`PATCH .../status`) ili je dodeli drugoj službi (`PATCH .../sluzba`), server **u istoj transakciji** pravi obaveštenje za **podnosioca** prijave – ako promena ne uspe, nema ni obaveštenja. Ko je sam napravio promenu ne dobija obaveštenje o njoj. Poruku pravi server:
+
+| Događaj | `tip` | `stariStatus` → `noviStatus` | `poruka` |
+|---|---|---|---|
+| prihvatanje | `PROMENA_STATUSA` | npr. `NA_CEKANJU` → `PRIHVACENA` | Vaša prijava „Rupa na kolovozu” je prihvaćena. |
+| u obradu | `PROMENA_STATUSA` | … → `U_OBRADI` | Vaša prijava „Rupa na kolovozu” je u obradi. |
+| rešena | `PROMENA_STATUSA` | … → `RESENA` | Vaša prijava „Rupa na kolovozu” je rešena. |
+| odbijena | `PROMENA_STATUSA` | … → `ODBIJENA` | Vaša prijava „Rupa na kolovozu” je odbijena. Razlog: … |
+| vraćena na čekanje | `PROMENA_STATUSA` | … → `NA_CEKANJU` | Vaša prijava „Rupa na kolovozu” je vraćena na čekanje. |
+| dodela službi | `DODELA_SLUZBE` | `null` → `null` | Vaša prijava „Rupa na kolovozu” je dodeljena službi JKP „Putevi”. |
+
+Sve rute ispod `/api/obavestenja` traže prijavljenog korisnika (bilo koja uloga; bez tokena `401`) i rade **samo sa njegovim** obaveštenjima.
+
+#### Lista – `GET /api/obavestenja`
+Najnovija prva, najviše 50. `?neprocitana=1` vraća samo nepročitana (`0`, prazno ili izostavljeno = sva; drugo → `400`).
+```json
+[
+  {
+    "id": 12, "tip": "PROMENA_STATUSA",
+    "poruka": "Vaša prijava „Rupa na kolovozu” je u obradi.",
+    "stariStatus": "PRIHVACENA", "noviStatus": "U_OBRADI",
+    "procitano": false, "kreirano": "2026-12-17 11:50:00",
+    "prijava": { "id": 7, "naslov": "Rupa na kolovozu" }
+  },
+  {
+    "id": 11, "tip": "DODELA_SLUZBE",
+    "poruka": "Vaša prijava „Rupa na kolovozu” je dodeljena službi JKP „Putevi”.",
+    "stariStatus": null, "noviStatus": null,
+    "procitano": true, "kreirano": "2026-12-17 11:45:00",
+    "prijava": { "id": 7, "naslov": "Rupa na kolovozu" }
+  }
+]
+```
+Klik na obaveštenje može da otvori prijavu preko `GET /api/prijave/{prijava.id}`.
+
+#### Brojač – `GET /api/obavestenja/broj`
+```json
+{ "neprocitana": 3 }
+```
+
+#### Označi jedno kao pročitano – `PATCH /api/obavestenja/:id/procitano`
+Bez tela. Ponovno označavanje već pročitanog nije greška.
+- `200` – obaveštenje u istom obliku kao u listi, sa `"procitano": true`.
+- `404 { "greska": "Obaveštenje ne postoji" }` – ne postoji ili je **tuđe** (ista poruka); `400 { "greska": "Neispravan broj obaveštenja" }`.
+
+#### Označi sva kao pročitana – `PATCH /api/obavestenja/procitana`
+Bez tela. Odgovor: `200 { "oznaceno": 2 }` – koliko je obaveštenja do tada bilo nepročitano (`0` ako nijedno).
 
 ### Administracija (US-10, US-17)
 Sve rute ispod `/api/admin` su **samo za ulogu ADMIN**: bez tokena `401`, građanin i službenik `403`. Nijedan odgovor ne sadrži lozinku ni njen hash.
@@ -399,7 +457,7 @@ Javna ruta `GET /api/kategorije` (za formu prijave) i dalje vraća samo aktivne,
 - `409 { "greska": "Kategorija se koristi u prijavama (4) i ne može se obrisati. Umesto brisanja je deaktivirajte." }` – briše se samo kategorija bez ijedne prijave; ostale se deaktiviraju preko `PATCH`.
 - `400` neispravan broj kategorije, `404` kategorija ne postoji.
 
-Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`, `kreiran`) su u UTC, u formatu `YYYY-MM-DD HH:MM:SS`. Za prikaz u lokalnom vremenu: `new Date(vreme.replace(" ", "T") + "Z")`.
+Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`, `kreiran`, `kreirano`) su u UTC, u formatu `YYYY-MM-DD HH:MM:SS`. Za prikaz u lokalnom vremenu: `new Date(vreme.replace(" ", "T") + "Z")`.
 
 ### Za frontend
 - Token sačuvati (npr. u `localStorage`) i slati uz svaki zahtev: `Authorization: Bearer <token>`.
@@ -415,4 +473,4 @@ Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`, `kreiran`) su u UTC, u f
 3. Otvorite `server/api.http`.
 4. Kliknite **Send Request** iznad svakog zahteva, **redom odozgo nadole**. Tokeni i brojevi prijava se sami prenose iz prethodnih odgovora, a odgovor se otvara sa desne strane.
 
-Scenario prolazi kroz sve rute: registracija i prijava građanina → nova prijava sa fotografijom (primer slika je `server/test/primeri/rupa.jpg`) → službenik pregleda, prihvata, dodeljuje službi i prebacuje u obradu → građanin vidi novi status i službu → odbijanje druge prijave sa razlogom → administrator upravlja nalozima i kategorijama.
+Scenario prolazi kroz sve rute: registracija i prijava građanina → nova prijava sa fotografijom (primer slika je `server/test/primeri/rupa.jpg`) → službenik pregleda, prihvata, dodeljuje službi i prebacuje u obradu → građanin vidi novi status i službu → odbijanje druge prijave sa razlogom → građanin čita obaveštenja o tim promenama i označava ih kao pročitana → administrator upravlja nalozima i kategorijama.
