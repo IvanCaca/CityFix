@@ -1,4 +1,5 @@
-// US-10 Upravljanje korisnicima i US-17 Upravljanje kategorijama problema
+// US-10 Upravljanje korisnicima, US-17 Upravljanje kategorijama problema
+// i US-14 Pregled statistike problema.
 // Sve rute u ovom fajlu su samo za administratora.
 import { Router } from "express";
 import bcrypt from "bcryptjs";
@@ -383,6 +384,156 @@ router.delete("/kategorije/:id", (req, res) => {
 
   db.prepare("DELETE FROM kategorija WHERE id = ?").run(kategorija.id);
   res.status(204).end();
+});
+
+// ===========================================================================
+// US-14: statistika problema
+// ===========================================================================
+
+const STATUSI = ["NA_CEKANJU", "PRIHVACENA", "U_OBRADI", "RESENA", "ODBIJENA"];
+const BROJ_MESECI = 6;
+
+// Datum u obliku YYYY-MM-DD koji zaista postoji (2026-02-30 ne postoji)
+function ispravanDatum(vrednost) {
+  if (typeof vrednost !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(vrednost)) return false;
+  const [godina, mesec, dan] = vrednost.split("-").map(Number);
+  const datum = new Date(Date.UTC(godina, mesec - 1, dan));
+  return datum.getUTCFullYear() === godina && datum.getUTCMonth() === mesec - 1 && datum.getUTCDate() === dan;
+}
+
+// Poslednjih BROJ_MESECI meseci zaključno sa tekućim, od najstarijeg: ["2026-07", …, "2026-12"].
+// Vremena u bazi su u UTC, pa se i tekući mesec računa po UTC-u.
+function poslednjiMeseci() {
+  const sada = new Date();
+  const meseci = [];
+  for (let i = BROJ_MESECI - 1; i >= 0; i--) {
+    const d = new Date(Date.UTC(sada.getUTCFullYear(), sada.getUTCMonth() - i, 1));
+    meseci.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`);
+  }
+  return meseci;
+}
+
+// ---------------------------------------------------------------------------
+// US-14: GET /api/admin/statistika?od=YYYY-MM-DD&do=YYYY-MM-DD
+// Period se odnosi na datum podnošenja prijave (po UTC-u), oba datuma su uključena;
+// važi za sve delove odgovora. Bez filtera – sve prijave.
+// Odgovor: 200 { ukupno, poStatusu, poKategoriji, poSluzbi, prosecnoVremeResavanjaDana, poMesecima }
+//          ili 400 { greska, polja }
+// ---------------------------------------------------------------------------
+router.get("/statistika", (req, res) => {
+  const { od, do: doDatuma } = req.query;
+  const imaOd = od !== undefined && od !== "";
+  const imaDo = doDatuma !== undefined && doDatuma !== "";
+
+  const polja = {};
+  if (imaOd && !ispravanDatum(od)) polja.od = "Datum „od” mora biti ispravan datum u obliku YYYY-MM-DD";
+  if (imaDo && !ispravanDatum(doDatuma)) polja.do = "Datum „do” mora biti ispravan datum u obliku YYYY-MM-DD";
+  if (Object.keys(polja).length === 0 && imaOd && imaDo && od > doDatuma) {
+    polja.do = "Datum „do” ne može biti pre datuma „od”";
+  }
+  if (Object.keys(polja).length > 0) {
+    return res.status(400).json({ greska: "Neispravan period", polja });
+  }
+
+  // Uslov za period – isti za svaki upit ispod. Datumi idu kao parametri (?).
+  const uslovi = [];
+  const parametri = [];
+  if (imaOd) {
+    uslovi.push("date(p.kreirana) >= ?");
+    parametri.push(od);
+  }
+  if (imaDo) {
+    uslovi.push("date(p.kreirana) <= ?");
+    parametri.push(doDatuma);
+  }
+  const uPeriodu = uslovi.length > 0 ? uslovi.join(" AND ") : "1 = 1";
+
+  // Kriterijum: statistika se zasniva na podacima evidentiranim u sistemu – trenutni status prijava
+  const poStatusu = Object.fromEntries(STATUSI.map((s) => [s, 0]));
+  const brojevi = db
+    .prepare(`SELECT p.status, COUNT(*) AS n FROM prijava p WHERE ${uPeriodu} GROUP BY p.status`)
+    .all(...parametri);
+  for (const { status, n } of brojevi) poStatusu[status] = n;
+  const prijavljeno = STATUSI.reduce((zbir, s) => zbir + poStatusu[s], 0);
+
+  // Sve kategorije (i neaktivne, i one bez prijava), po srpskoj abecedi
+  const poKategoriji = db
+    .prepare(
+      `SELECT k.id, k.naziv, COUNT(p.id) AS ukupno,
+              COALESCE(SUM(p.status = 'RESENA'), 0) AS reseno
+       FROM kategorija k
+       LEFT JOIN prijava p ON p.kategorija_id = k.id AND ${uPeriodu}
+       GROUP BY k.id`
+    )
+    .all(...parametri)
+    .sort((a, b) => azbucnoPoredjenje(a.naziv, b.naziv) || a.id - b.id)
+    .map((k) => ({ id: k.id, naziv: k.naziv, ukupno: k.ukupno, reseno: k.reseno }));
+
+  // Sve službe (i one bez prijava); broji se služba kojoj je prijava trenutno dodeljena
+  const poSluzbi = db
+    .prepare(
+      `SELECT s.id, s.naziv, COUNT(p.id) AS dodeljeno,
+              COALESCE(SUM(p.status = 'RESENA'), 0) AS reseno
+       FROM sluzba s
+       LEFT JOIN prijava p ON p.sluzba_id = s.id AND ${uPeriodu}
+       GROUP BY s.id`
+    )
+    .all(...parametri)
+    .sort((a, b) => azbucnoPoredjenje(a.naziv, b.naziv) || a.id - b.id)
+    .map((s) => ({ id: s.id, naziv: s.naziv, dodeljeno: s.dodeljeno, reseno: s.reseno }));
+
+  // Rešene prijave (trenutni status RESENA) i vreme PRVOG prelaska u RESENA iz istorije (US-09).
+  // Ako je prijava rešena, pa ponovo otvorena i opet rešena, računa se prvo rešavanje.
+  const RESENE = `
+    WITH resene AS (
+      SELECT p.kreirana,
+             (SELECT MIN(i.vreme) FROM istorija_statusa i
+              WHERE i.prijava_id = p.id AND i.novi_status = 'RESENA') AS resena
+      FROM prijava p
+      WHERE p.status = 'RESENA' AND ${uPeriodu}
+    )
+  `;
+  const prosek = db
+    .prepare(`${RESENE} SELECT AVG(julianday(resena) - julianday(kreirana)) AS dana FROM resene WHERE resena IS NOT NULL`)
+    .get(...parametri).dana;
+
+  // Poslednjih 6 meseci, i meseci bez ijedne prijave: prijavljeno po mesecu podnošenja,
+  // rešeno po mesecu prvog prelaska u RESENA
+  const meseci = poslednjiMeseci();
+  const prijavljenoPoMesecu = db
+    .prepare(
+      `SELECT strftime('%Y-%m', p.kreirana) AS mesec, COUNT(*) AS n
+       FROM prijava p WHERE ${uPeriodu} AND strftime('%Y-%m', p.kreirana) >= ?
+       GROUP BY mesec`
+    )
+    .all(...parametri, meseci[0]);
+  const resenoPoMesecu = db
+    .prepare(
+      `${RESENE} SELECT strftime('%Y-%m', resena) AS mesec, COUNT(*) AS n
+       FROM resene WHERE resena IS NOT NULL AND strftime('%Y-%m', resena) >= ?
+       GROUP BY mesec`
+    )
+    .all(...parametri, meseci[0]);
+  const brojZaMesec = (redovi, mesec) => redovi.find((r) => r.mesec === mesec)?.n ?? 0;
+
+  // Kriterijum: administrator vidi broj prijavljenih, obrađenih i rešenih problema
+  res.json({
+    ukupno: {
+      prijavljeno,
+      obradjeno: prijavljeno - poStatusu.NA_CEKANJU, // službenik je prijavu pregledao (sve osim NA_CEKANJU)
+      reseno: poStatusu.RESENA,
+      odbijeno: poStatusu.ODBIJENA,
+    },
+    poStatusu,
+    poKategoriji,
+    poSluzbi,
+    prosecnoVremeResavanjaDana: prosek === null ? null : Math.round(prosek * 10) / 10,
+    poMesecima: meseci.map((mesec) => ({
+      mesec,
+      prijavljeno: brojZaMesec(prijavljenoPoMesecu, mesec),
+      reseno: brojZaMesec(resenoPoMesecu, mesec),
+    })),
+  });
 });
 
 export default router;

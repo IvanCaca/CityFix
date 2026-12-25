@@ -253,6 +253,104 @@ Authorization: Bearer {{prijavaGradjanina.response.body.token}}
 
 
 # ===========================================================================
+# Duplikati (US-13)
+# Prva prijava iz scenarija je u obradi (javna), a druga odbijena.
+# Građanin prijavljuje isti problem još jednom i označava novu prijavu kao mogući duplikat.
+# ===========================================================================
+
+### Građanin ponovo prijavljuje istu rupu (US-02)
+# @name trecaPrijava
+POST {{baseUrl}}/prijave
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+Content-Type: application/json
+
+{
+  "naslov": "Rupa na kolovozu – ponovo",
+  "opis": "Ista rupa ispred zgrade, prijavljujem ponovo.",
+  "kategorijaId": 1,
+  "adresa": "Bulevar oslobođenja 10, Novi Sad"
+}
+
+### Građanin označava novu prijavu kao mogući duplikat prve – 201 (US-13)
+POST {{baseUrl}}/prijave/{{trecaPrijava.response.body.id}}/duplikat
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+Content-Type: application/json
+
+{
+  "originalId": {{novaPrijava.response.body.id}},
+  "napomena": "Ista rupa kao u mojoj prvoj prijavi."
+}
+
+### Ista prijava drugi put – očekivano 409 (US-13)
+POST {{baseUrl}}/prijave/{{trecaPrijava.response.body.id}}/duplikat
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+Content-Type: application/json
+
+{}
+
+### Originalni broj ne postoji – očekivano 400 sa polja.originalId (US-13)
+POST {{baseUrl}}/prijave/{{drugaPrijava.response.body.id}}/duplikat
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+Content-Type: application/json
+
+{
+  "originalId": 999999
+}
+
+### Prijava drugog građanina (nalog iz seed-a) – čuva token (US-16)
+# @name prijavaDrugogGradjanina
+POST {{baseUrl}}/auth/prijava
+Content-Type: application/json
+
+{
+  "korisnickoIme": "gradjanin",
+  "lozinka": "gradjanin123"
+}
+
+### Drugi građanin označava tuđu javnu prijavu (U_OBRADI) bez originala i napomene – 201 (US-13)
+# Pri ponovnom pokretanju vraća 409 (već je označio) – to je u redu.
+POST {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}/duplikat
+Authorization: Bearer {{prijavaDrugogGradjanina.response.body.token}}
+Content-Type: application/json
+
+{}
+
+### Drugi građanin ne može da označi tuđu prijavu koja još čeka pregled – očekivano 404 (US-13)
+POST {{baseUrl}}/prijave/{{trecaPrijava.response.body.id}}/duplikat
+Authorization: Bearer {{prijavaDrugogGradjanina.response.body.token}}
+Content-Type: application/json
+
+{}
+
+### Službenik ne označava duplikate – očekivano 403 (US-13)
+POST {{baseUrl}}/prijave/{{trecaPrijava.response.body.id}}/duplikat
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+Content-Type: application/json
+
+{}
+
+### Brojači – oznaceniDuplikati: prijave na čekanju sa bar jednom oznakom (US-13, US-08)
+GET {{baseUrl}}/prijave/brojaci
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Pristigle prijave – svaka ima brojOznakaDuplikata (US-13, US-08)
+GET {{baseUrl}}/prijave
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Službenik otvara označenu prijavu – oznakeDuplikata sa imenom, originalom i napomenom; status je i dalje NA_CEKANJU (US-13)
+GET {{baseUrl}}/prijave/{{trecaPrijava.response.body.id}}
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Građanin otvara istu prijavu – vidi samo moguciDuplikatOznacioSam: true (US-13)
+GET {{baseUrl}}/prijave/{{trecaPrijava.response.body.id}}
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+### Građanin otvara prvu prijavu – moguciDuplikatOznacioSam: false (označio ju je drugi građanin) (US-13)
+GET {{baseUrl}}/prijave/{{novaPrijava.response.body.id}}
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
+
+
+# ===========================================================================
 # Administrator (US-10, US-17)
 # Nalog admin/admin123 postoji posle `npm run db:seed`.
 # Zahtevi su poređani tako da se mogu slati redom odozgo nadole.
@@ -376,3 +474,37 @@ Authorization: Bearer {{prijavaAdmina.response.body.token}}
 ### Brisanje nove, nekorišćene kategorije – očekivano 204 (US-17)
 DELETE {{baseUrl}}/admin/kategorije/{{novaKategorija.response.body.id}}
 Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+# ===========================================================================
+# Statistika (US-14)
+# Samo administrator. Koristi token iz „Prijava administratora na sistem” iznad.
+# Prijave iz scenarija iznad su podnete danas, pa se vide u tekućem mesecu u poMesecima.
+# ===========================================================================
+
+### Statistika za sve prijave: ukupno, po statusu, kategoriji, službi, prosečno vreme rešavanja, poslednjih 6 meseci (US-14)
+GET {{baseUrl}}/admin/statistika
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Statistika za period – po datumu podnošenja, oba datuma uključena (US-14)
+GET {{baseUrl}}/admin/statistika?od=2026-01-01&do=2026-12-31
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Period bez prijava – nule, sve kategorije i službe, prosecnoVremeResavanjaDana: null (US-14)
+GET {{baseUrl}}/admin/statistika?od=2010-01-01&do=2010-12-31
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Neispravan datum – očekivano 400 sa polja.od (US-14)
+GET {{baseUrl}}/admin/statistika?od=2026-02-30
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### „od” posle „do” – očekivano 400 sa polja.do (US-14)
+GET {{baseUrl}}/admin/statistika?od=2026-12-31&do=2026-01-01
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Službenik nema pristup statistici – očekivano 403 (US-14)
+GET {{baseUrl}}/admin/statistika
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Građanin nema pristup statistici – očekivano 403 (US-14)
+GET {{baseUrl}}/admin/statistika
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}

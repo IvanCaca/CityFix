@@ -217,7 +217,8 @@ test("US-08: brojači za kartice vraćaju tačne brojeve", async () => {
 
   const r = await posalji("GET", "/prijave/brojaci", null, sluzbenik);
   assert.equal(r.status, 200);
-  assert.deepEqual(r.telo, { naCekanju: 1, prihvaceneDanas: 1, uObradi: 2 });
+  // oznaceniDuplikati (US-13) – u ovom testu nema oznaka duplikata
+  assert.deepEqual(r.telo, { naCekanju: 1, prihvaceneDanas: 1, uObradi: 2, oznaceniDuplikati: 0 });
 
   const zaAdmina = await posalji("GET", "/prijave/brojaci", null, admin);
   assert.equal(zaAdmina.status, 200);

@@ -1,6 +1,7 @@
 // US-02 Prijavljivanje problema, US-04 Praćenje statusa prijave,
 // US-08 Pregled pristiglih prijava, US-09 Promena statusa prijave,
-// US-12 Dodeljivanje prijava nadležnim službama i US-03 Dodavanje fotografije
+// US-12 Dodeljivanje prijava nadležnim službama, US-03 Dodavanje fotografije
+// i US-13 Označavanje dupliranih prijava
 import { Router } from "express";
 import { db, transakcija } from "../db/index.js";
 import { prijavljen, uloga } from "../middleware/auth.js";
@@ -147,7 +148,8 @@ const UPIT_PRIJAVE = `
          k.id AS kategorija_id, k.naziv AS kategorija_naziv,
          s.id AS sluzba_id, s.naziv AS sluzba_naziv, p.dodeljena AS sluzba_dodeljena,
          f.id AS fotografija_id, f.sirina AS fotografija_sirina, f.visina AS fotografija_visina,
-         f.javna AS fotografija_javna
+         f.javna AS fotografija_javna,
+         (SELECT COUNT(*) FROM oznaka_duplikata o WHERE o.prijava_id = p.id) AS broj_oznaka_duplikata
   FROM prijava p
   JOIN korisnik u ON u.id = p.podnosilac_id
   JOIN kategorija k ON k.id = p.kategorija_id
@@ -224,8 +226,9 @@ function ucitajPrijavu(id) {
 }
 
 // Detalji prijave – isti oblik za GET /api/prijave/:id i za odgovor posle izmene (US-09, US-12).
-// Službenik i admin (`zaSluzbenika`) vide još i podnosioca i ko je menjao status.
-function detaljiPrijave(p, zaSluzbenika) {
+// Službenik i admin (`zaSluzbenika`) vide još i podnosioca, ko je menjao status i oznake duplikata.
+// `gledalacId` – ko gleda prijavu; potreban samo za građanina (US-13).
+function detaljiPrijave(p, zaSluzbenika, gledalacId = null) {
   // Kriterijum: vide se sve promene statusa, od najstarije
   const istorija = db
     .prepare(
@@ -251,8 +254,23 @@ function detaljiPrijave(p, zaSluzbenika) {
     return {
       ...zajednicko,
       istorija: istorija.map((s) => ({ stariStatus: s.stari_status, noviStatus: s.novi_status, vreme: s.vreme })),
+      // US-13: građanin vidi samo da li je on sam označio prijavu – ne i ko je još označio
+      moguciDuplikatOznacioSam: Boolean(
+        db.prepare("SELECT 1 FROM oznaka_duplikata WHERE prijava_id = ? AND korisnik_id = ?").get(p.id, gledalacId)
+      ),
     };
   }
+
+  // Kriterijum US-13: službenik koji proverava prijavu vidi oznake duplikata, od najstarije
+  const oznake = db
+    .prepare(
+      `SELECT o.napomena, o.kreirana, k.ime, k.prezime, orig.id AS original_id, orig.naslov AS original_naslov
+       FROM oznaka_duplikata o
+       JOIN korisnik k ON k.id = o.korisnik_id
+       LEFT JOIN prijava orig ON orig.id = o.original_id
+       WHERE o.prijava_id = ? ORDER BY o.kreirana, o.id`
+    )
+    .all(p.id);
 
   // Kriterijum US-08: službenik vidi opis, kategoriju, lokaciju i podnosioca
   return {
@@ -263,6 +281,12 @@ function detaljiPrijave(p, zaSluzbenika) {
       noviStatus: s.novi_status,
       vreme: s.vreme,
       promenio: { ime: s.promenio_ime, prezime: s.promenio_prezime, uloga: s.promenio_uloga },
+    })),
+    oznakeDuplikata: oznake.map((o) => ({
+      korisnik: { ime: o.ime, prezime: o.prezime },
+      original: o.original_id ? { id: o.original_id, naslov: o.original_naslov } : null,
+      napomena: o.napomena,
+      kreirana: o.kreirana,
     })),
   };
 }
@@ -325,13 +349,15 @@ router.get("/", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) => {
       podnosilac: podnosilac(p),
       sluzba: sluzba(p),
       imaFotografiju: imaFotografiju(p),
+      // US-13: koliko je građana označilo prijavu kao mogući duplikat
+      brojOznakaDuplikata: p.broj_oznaka_duplikata,
     }))
   );
 });
 
 // ---------------------------------------------------------------------------
 // US-08: GET /api/prijave/brojaci – brojevi za kartice na vrhu ekrana
-// Odgovor: 200 { naCekanju, prihvaceneDanas, uObradi }
+// Odgovor: 200 { naCekanju, prihvaceneDanas, uObradi, oznaceniDuplikati }
 // ---------------------------------------------------------------------------
 router.get("/brojaci", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) => {
   const poStatusu = db.prepare("SELECT COUNT(*) AS n FROM prijava WHERE status = ?");
@@ -342,11 +368,20 @@ router.get("/brojaci", prijavljen, uloga("SLUZBENIK", "ADMIN"), (req, res) => {
        WHERE novi_status = 'PRIHVACENA' AND date(vreme) = date('now')`
     )
     .get().n;
+  // US-13: prijave koje čekaju pregled, a bar jedan građanin ih je označio kao mogući duplikat
+  const oznaceniDuplikati = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM prijava p
+       WHERE p.status = 'NA_CEKANJU'
+         AND EXISTS (SELECT 1 FROM oznaka_duplikata o WHERE o.prijava_id = p.id)`
+    )
+    .get().n;
 
   res.json({
     naCekanju: poStatusu.get("NA_CEKANJU").n,
     prihvaceneDanas,
     uObradi: poStatusu.get("U_OBRADI").n,
+    oznaceniDuplikati,
   });
 });
 
@@ -378,7 +413,9 @@ router.get("/moje", prijavljen, uloga("GRADJANIN"), (req, res) => {
 // US-04, US-08: GET /api/prijave/:id – detalji prijave sa istorijom statusa
 // Građanin: samo svoja prijava.  Službenik i admin: bilo koja prijava,
 // uz podatke o podnosiocu i o tome ko je menjao status.
-// Odgovor: 200 { ...prijava, razlogOdbijanja, sluzba, istorija [, podnosilac] }  ili  400/404 { greska }
+// Odgovor: 200 { ...prijava, razlogOdbijanja, sluzba, fotografija, istorija,
+//                moguciDuplikatOznacioSam (građanin) / podnosilac, oznakeDuplikata (službenik, admin) }
+//          ili 400/404 { greska }
 // Kriterijum US-08: pregled ne menja ništa u bazi – ovde su samo SELECT upiti.
 // ---------------------------------------------------------------------------
 router.get("/:id", prijavljen, (req, res) => {
@@ -395,7 +432,7 @@ router.get("/:id", prijavljen, (req, res) => {
     return res.status(404).json({ greska: PORUKA_NE_POSTOJI });
   }
 
-  res.json(detaljiPrijave(p, !gradjanin));
+  res.json(detaljiPrijave(p, !gradjanin, req.korisnik.id));
 });
 
 // ---------------------------------------------------------------------------
@@ -708,6 +745,92 @@ router.delete("/:id/fotografija", prijavljen, uloga("GRADJANIN"), svojaPrijava, 
     console.error(`Fajl ${req.prijava.ime_fajla} nije obrisan:`, e);
   }
   res.status(204).end();
+});
+
+// ===========================================================================
+// US-13: označavanje dupliranih prijava
+// Građanin samo ukazuje službeniku na mogući duplikat. Oznaka ne menja status
+// prijave, ništa ne briše i ne odlučuje da li je prijava zaista duplikat.
+// ===========================================================================
+
+const MAX_DUZINA_NAPOMENE = 300;
+const PORUKA_ORIGINAL_NE_POSTOJI = "Izabrana prijava ne postoji";
+
+// Prijavu građanin vidi ako je njegova ili ako je javna (službenik ju je pregledao i prihvatio) –
+// isto pravilo kao za javnu fotografiju (US-03). Ostale za njega „ne postoje”.
+function vidljivaGradjaninu(prijava, korisnikId) {
+  return (
+    Boolean(prijava) &&
+    (prijava.podnosilac_id === korisnikId || STATUSI_SA_JAVNOM_FOTOGRAFIJOM.includes(prijava.status))
+  );
+}
+
+const ucitajZaOznaku = (id) =>
+  db.prepare("SELECT id, status, podnosilac_id FROM prijava WHERE id = ?").get(Number(id));
+
+// ---------------------------------------------------------------------------
+// US-13: POST /api/prijave/:id/duplikat – građanin označava prijavu kao mogući duplikat
+// Telo: { originalId?, napomena? }   (oba nisu obavezna)
+// Odgovor: 201 { id, prijavaId, originalId, napomena, kreirana }
+//          ili 400 { greska [, polja] } / 404 { greska } / 409 { greska }
+// ---------------------------------------------------------------------------
+router.post("/:id/duplikat", prijavljen, uloga("GRADJANIN"), (req, res) => {
+  if (!ispravanId(req.params.id)) {
+    return res.status(400).json({ greska: PORUKA_NEISPRAVAN_ID });
+  }
+
+  // Svoja prijava ili tuđa javna. Za tuđu nejavnu isti odgovor kao za nepostojeću.
+  const prijava = ucitajZaOznaku(req.params.id);
+  if (!vidljivaGradjaninu(prijava, req.korisnik.id)) {
+    return res.status(404).json({ greska: PORUKA_NE_POSTOJI });
+  }
+
+  const telo = req.body ?? {};
+  const polja = {};
+
+  // originalId – prijava koju ova možda duplira: postojeća, druga, i takva da je građanin vidi
+  let originalId = null;
+  if (poslato(telo.originalId)) {
+    const o = telo.originalId;
+    if (Number.isInteger(o) || (typeof o === "string" && /^\d+$/.test(o))) originalId = Number(o);
+    if (originalId === null) polja.originalId = PORUKA_ORIGINAL_NE_POSTOJI;
+    else if (originalId === prijava.id) polja.originalId = "Prijava ne može biti duplikat same sebe";
+    else if (!vidljivaGradjaninu(ucitajZaOznaku(originalId), req.korisnik.id))
+      polja.originalId = PORUKA_ORIGINAL_NE_POSTOJI;
+  }
+
+  const napomena = String(telo.napomena ?? "").trim();
+  if (napomena.length > MAX_DUZINA_NAPOMENE)
+    polja.napomena = `Napomena može imati najviše ${MAX_DUZINA_NAPOMENE} znakova`;
+
+  if (Object.keys(polja).length > 0) {
+    return res.status(400).json({ greska: "Proverite unete podatke", polja });
+  }
+
+  // Kriterijum: isti korisnik istu prijavu označava samo jednom
+  const vecOznacio = db
+    .prepare("SELECT 1 FROM oznaka_duplikata WHERE prijava_id = ? AND korisnik_id = ?")
+    .get(prijava.id, req.korisnik.id);
+  if (vecOznacio) {
+    return res.status(409).json({ greska: "Već ste označili ovu prijavu kao mogući duplikat" });
+  }
+
+  // Kriterijum: sistem čuva oznaku – samo jedan upis, prijava se ne menja
+  const rezultat = db
+    .prepare("INSERT INTO oznaka_duplikata (prijava_id, korisnik_id, original_id, napomena) VALUES (?, ?, ?, ?)")
+    .run(prijava.id, req.korisnik.id, originalId, napomena || null);
+
+  const oznaka = db
+    .prepare("SELECT id, prijava_id, original_id, napomena, kreirana FROM oznaka_duplikata WHERE id = ?")
+    .get(Number(rezultat.lastInsertRowid));
+
+  res.status(201).json({
+    id: oznaka.id,
+    prijavaId: oznaka.prijava_id,
+    originalId: oznaka.original_id,
+    napomena: oznaka.napomena,
+    kreirana: oznaka.kreirana,
+  });
 });
 
 export default router;
