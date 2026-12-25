@@ -22,7 +22,7 @@ cityfix/
 │   │   ├── routes/
 │   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
 │   │   │   ├── prijave.js   prijave problema i fotografije (US-02, US-03, US-04, US-08, US-09, US-12)
-│   │   │   ├── admin.js     administracija naloga i kategorija (US-10, US-17)
+│   │   │   ├── admin.js     administracija naloga i kategorija, statistika (US-10, US-17, US-14)
 │   │   │   └── obavestenja.js obaveštenja prijavljenog korisnika (US-06)
 │   │   ├── middleware/
 │   │   │   └── auth.js      provera tokena i uloge
@@ -143,6 +143,7 @@ Tabele za kasnije priče (komentar, glas, ocena) dodajemo kad te priče uđu u s
 | POST | `/api/admin/kategorije` | admin | US-17: nova kategorija |
 | PATCH | `/api/admin/kategorije/:id` | admin | US-17: promena naziva, aktiviranje i deaktiviranje |
 | DELETE | `/api/admin/kategorije/:id` | admin | US-17: brisanje kategorije koju ne koristi nijedna prijava |
+| GET | `/api/admin/statistika` | admin | US-14: statistika prijava (filter `?od=&do=`, YYYY-MM-DD) |
 
 ### Registracija – `POST /api/auth/registracija`
 ```json
@@ -376,7 +377,7 @@ Bez tela. Ponovno označavanje već pročitanog nije greška.
 #### Označi sva kao pročitana – `PATCH /api/obavestenja/procitana`
 Bez tela. Odgovor: `200 { "oznaceno": 2 }` – koliko je obaveštenja do tada bilo nepročitano (`0` ako nijedno).
 
-### Administracija (US-10, US-17)
+### Administracija (US-10, US-17, US-14)
 Sve rute ispod `/api/admin` su **samo za ulogu ADMIN**: bez tokena `401`, građanin i službenik `403`. Nijedan odgovor ne sadrži lozinku ni njen hash.
 
 #### Lista naloga – `GET /api/admin/korisnici` (US-10)
@@ -456,6 +457,43 @@ Javna ruta `GET /api/kategorije` (za formu prijave) i dalje vraća samo aktivne,
 - `204` (bez tela) – kategorija je obrisana.
 - `409 { "greska": "Kategorija se koristi u prijavama (4) i ne može se obrisati. Umesto brisanja je deaktivirajte." }` – briše se samo kategorija bez ijedne prijave; ostale se deaktiviraju preko `PATCH`.
 - `400` neispravan broj kategorije, `404` kategorija ne postoji.
+
+#### Statistika – `GET /api/admin/statistika` (US-14)
+Samo ADMIN (građanin i službenik `403`, bez tokena `401`). Brojevi se računaju iz prijava i istorije statusa u bazi, u trenutku zahteva.
+
+Opcioni period po **datumu podnošenja** prijave (UTC), oba datuma su uključena; može se poslati samo jedan od njih, a prazan (`?od=`) znači „bez ograničenja”. Period važi za **sve** delove odgovora, i za `poMesecima`.
+
+Primer: `GET /api/admin/statistika?od=2026-07-01&do=2026-12-31`
+```json
+{
+  "ukupno": { "prijavljeno": 42, "obradjeno": 35, "reseno": 20, "odbijeno": 4 },
+  "poStatusu": { "NA_CEKANJU": 7, "PRIHVACENA": 5, "U_OBRADI": 6, "RESENA": 20, "ODBIJENA": 4 },
+  "poKategoriji": [
+    { "id": 3, "naziv": "Divlje deponije", "ukupno": 10, "reseno": 6 },
+    { "id": 4, "naziv": "Oštećena urbana oprema", "ukupno": 0, "reseno": 0 }
+  ],
+  "poSluzbi": [
+    { "id": 3, "naziv": "JKP „Čistoća i zelenilo”", "dodeljeno": 9, "reseno": 6 },
+    { "id": 4, "naziv": "JKP „Urbana oprema”", "dodeljeno": 0, "reseno": 0 }
+  ],
+  "prosecnoVremeResavanjaDana": 3.4,
+  "poMesecima": [
+    { "mesec": "2026-07", "prijavljeno": 5, "reseno": 2 },
+    { "mesec": "2026-08", "prijavljeno": 0, "reseno": 0 },
+    { "mesec": "2026-09", "prijavljeno": 8, "reseno": 4 },
+    { "mesec": "2026-10", "prijavljeno": 9, "reseno": 5 },
+    { "mesec": "2026-11", "prijavljeno": 11, "reseno": 5 },
+    { "mesec": "2026-12", "prijavljeno": 9, "reseno": 4 }
+  ]
+}
+```
+- `ukupno.prijavljeno` – sve prijave u periodu; `obradjeno` – sve koje službenik više ne drži na čekanju (svi statusi osim `NA_CEKANJU`, i odbijene); `reseno` i `odbijeno` – prema **trenutnom** statusu.
+- `poStatusu` – uvek svih pet statusa, i oni sa 0.
+- `poKategoriji` – **sve** kategorije (i neaktivne i one bez prijava), po srpskoj abecedi; `reseno` = od toga trenutno rešene.
+- `poSluzbi` – **sve** službe, po nazivu; broji se služba kojoj je prijava **trenutno** dodeljena.
+- `prosecnoVremeResavanjaDana` – za prijave koje su trenutno `RESENA`: prosek vremena od podnošenja do **prvog** prelaska u `RESENA` (iz istorije statusa), u danima, na jednu decimalu. `null` kad u periodu nema rešenih prijava.
+- `poMesecima` – uvek tačno 6 meseci, od najstarijeg do tekućeg (po UTC-u), i meseci sa 0. `prijavljeno` po mesecu podnošenja, `reseno` po mesecu prvog prelaska u `RESENA`.
+- `400 { "greska": "Neispravan period", "polja": { "od": "...", "do": "..." } }` – datum nije ispravan datum u obliku `YYYY-MM-DD` (npr. `2026-02-30`), ili je `do` pre `od` (tada `polja.do`).
 
 Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`, `kreiran`, `kreirano`) su u UTC, u formatu `YYYY-MM-DD HH:MM:SS`. Za prikaz u lokalnom vremenu: `new Date(vreme.replace(" ", "T") + "Z")`.
 

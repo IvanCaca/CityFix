@@ -376,3 +376,37 @@ Authorization: Bearer {{prijavaAdmina.response.body.token}}
 ### Brisanje nove, nekorišćene kategorije – očekivano 204 (US-17)
 DELETE {{baseUrl}}/admin/kategorije/{{novaKategorija.response.body.id}}
 Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+# ===========================================================================
+# Statistika (US-14)
+# Samo administrator. Koristi token iz „Prijava administratora na sistem” iznad.
+# Prijave iz scenarija iznad su podnete danas, pa se vide u tekućem mesecu u poMesecima.
+# ===========================================================================
+
+### Statistika za sve prijave: ukupno, po statusu, kategoriji, službi, prosečno vreme rešavanja, poslednjih 6 meseci (US-14)
+GET {{baseUrl}}/admin/statistika
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Statistika za period – po datumu podnošenja, oba datuma uključena (US-14)
+GET {{baseUrl}}/admin/statistika?od=2026-01-01&do=2026-12-31
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Period bez prijava – nule, sve kategorije i službe, prosecnoVremeResavanjaDana: null (US-14)
+GET {{baseUrl}}/admin/statistika?od=2010-01-01&do=2010-12-31
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Neispravan datum – očekivano 400 sa polja.od (US-14)
+GET {{baseUrl}}/admin/statistika?od=2026-02-30
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### „od” posle „do” – očekivano 400 sa polja.do (US-14)
+GET {{baseUrl}}/admin/statistika?od=2026-12-31&do=2026-01-01
+Authorization: Bearer {{prijavaAdmina.response.body.token}}
+
+### Službenik nema pristup statistici – očekivano 403 (US-14)
+GET {{baseUrl}}/admin/statistika
+Authorization: Bearer {{prijavaSluzbenika.response.body.token}}
+
+### Građanin nema pristup statistici – očekivano 403 (US-14)
+GET {{baseUrl}}/admin/statistika
+Authorization: Bearer {{prijavaGradjanina.response.body.token}}
