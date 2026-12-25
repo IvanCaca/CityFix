@@ -106,6 +106,18 @@ CREATE TABLE IF NOT EXISTS obavestenje (
 -- Lista i brojač nepročitanih uvek traže obaveštenja jednog korisnika
 CREATE INDEX IF NOT EXISTS idx_obavestenje_korisnik ON obavestenje(korisnik_id, procitano);
 
+-- US-13: građanin označava prijavu kao mogući duplikat (opciono i koje prijave).
+-- Oznaka je samo podatak za službenika: ne menja status prijave i ništa ne briše.
+-- Jedan korisnik istu prijavu može označiti samo jednom.
+CREATE TABLE IF NOT EXISTS oznaka_duplikata (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  prijava_id   INTEGER NOT NULL REFERENCES prijava(id) ON DELETE CASCADE,  -- prijava koja je možda duplikat
+  korisnik_id  INTEGER NOT NULL REFERENCES korisnik(id),                   -- građanin koji je označio
+  original_id  INTEGER REFERENCES prijava(id),                             -- prijava koju duplira (nije obavezno)
+  napomena     TEXT,                                                       -- do 300 znakova
+  kreirana     TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (prijava_id, korisnik_id)
+);
+
 -- Tabele za kasnije sprintove dodajemo kada te priče uđu u sprint:
--- komentar (US-07), glas (US-11),
--- oznaka_duplikata (US-13), ocena (US-15).
+-- komentar (US-07), glas (US-11), ocena (US-15).

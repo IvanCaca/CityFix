@@ -21,7 +21,7 @@ cityfix/
 │   │   ├── obavestenja.js pravljenje obaveštenja pri promeni na prijavi (EN-05)
 │   │   ├── routes/
 │   │   │   ├── auth.js      registracija i prijava (US-01, US-16)
-│   │   │   ├── prijave.js   prijave problema i fotografije (US-02, US-03, US-04, US-08, US-09, US-12)
+│   │   │   ├── prijave.js   prijave problema, fotografije i oznake duplikata (US-02, US-03, US-04, US-08, US-09, US-12, US-13)
 │   │   │   ├── admin.js     administracija naloga i kategorija, statistika (US-10, US-17, US-14)
 │   │   │   └── obavestenja.js obaveštenja prijavljenog korisnika (US-06)
 │   │   ├── middleware/
@@ -83,6 +83,8 @@ Otvorite http://localhost:5173. Treba da piše „Baza: povezana” i da se vidi
 
 > **Posle spajanja grane EN-05/US-06 (obaveštenja)** svi članovi tima pokreću `npm run db:reset` u folderu `server` – dodata je nova tabela `obavestenje`.
 
+> **Posle spajanja grane US-14/US-13 (statistika i duplikati)** svi članovi tima ponovo pokreću `npm run db:reset` u folderu `server` – dodata je nova tabela `oznaka_duplikata`.
+
 ## Test nalozi (samo za razvoj)
 
 | Uloga | Korisničko ime | Lozinka |
@@ -104,6 +106,7 @@ Lozinke su u bazi sačuvane kao hash (bcrypt), nikad kao običan tekst.
 | `istorija_statusa` | Svaka promena statusa: ko, kada, iz kog u koji status | US-09 |
 | `fotografija` | Fotografija uz prijavu (najviše jedna): ime fajla na disku, dimenzije, veličina, da li je javna | EN-04, US-03 |
 | `obavestenje` | Obaveštenje podnosiocu o promeni statusa ili dodeli službe: tip, stari i novi status, gotova poruka, da li je pročitano | EN-05, US-06 |
+| `oznaka_duplikata` | Oznaka građanina da je prijava mogući duplikat: ko je označio, opciono koje prijave, napomena; jedan korisnik istu prijavu samo jednom | US-13 |
 
 Pravila koja baza sama proverava:
 - prijava mora imati adresu **ili** koordinate,
@@ -132,6 +135,7 @@ Tabele za kasnije priče (komentar, glas, ocena) dodajemo kad te priče uđu u s
 | POST | `/api/prijave/:id/fotografija` | građanin (samo svoja) | US-03: dodavanje fotografije (JPG ili PNG, do 5 MB) |
 | GET | `/api/prijave/:id/fotografija` | građanin (samo svoja), službenik, admin | US-03: sama slika (`image/jpeg`) |
 | DELETE | `/api/prijave/:id/fotografija` | građanin (samo svoja) | US-03: brisanje fotografije dok prijava čeka pregled |
+| POST | `/api/prijave/:id/duplikat` | građanin (svoja ili tuđa javna) | US-13: označava prijavu kao mogući duplikat |
 | GET | `/api/obavestenja` | prijavljeni (samo svoja) | US-06: moja obaveštenja, najnovija prva, najviše 50 (filter `?neprocitana=1`) |
 | GET | `/api/obavestenja/broj` | prijavljeni (samo svoja) | US-06: broj nepročitanih, za brojač u meniju |
 | PATCH | `/api/obavestenja/:id/procitano` | prijavljeni (samo svoja) | US-06: označava jedno obaveštenje kao pročitano |
@@ -224,10 +228,11 @@ Primer: `GET /api/prijave?status=NA_CEKANJU&kategorijaId=1&pretraga=bulevar`
 ### Brojači – `GET /api/prijave/brojaci` (US-08)
 Samo SLUZBENIK i ADMIN. Brojevi za kartice na vrhu ekrana „Pristigle prijave”:
 ```json
-{ "naCekanju": 5, "prihvaceneDanas": 2, "uObradi": 3 }
+{ "naCekanju": 5, "prihvaceneDanas": 2, "uObradi": 3, "oznaceniDuplikati": 1 }
 ```
 - `naCekanju`, `uObradi` – koliko prijava trenutno ima taj status.
 - `prihvaceneDanas` – koliko puta je danas (po UTC-u) neka prijava prebačena u `PRIHVACENA`, prema istoriji statusa.
+- `oznaceniDuplikati` (US-13) – koliko prijava na čekanju (`NA_CEKANJU`) ima bar jednu oznaku mogućeg duplikata.
 
 ### Detalji prijave – `GET /api/prijave/:id` (US-04, US-08)
 Građanin vidi samo svoju prijavu, a službenik i admin bilo koju. Otvaranje prijave **ne menja** njen status. Isti podaci kao u listi, plus razlog odbijanja, nadležna služba (sa vremenom dodele) i istorija statusa (od najstarije). Odgovor za građanina:
@@ -377,6 +382,39 @@ Bez tela. Ponovno označavanje već pročitanog nije greška.
 #### Označi sva kao pročitana – `PATCH /api/obavestenja/procitana`
 Bez tela. Odgovor: `200 { "oznaceno": 2 }` – koliko je obaveštenja do tada bilo nepročitano (`0` ako nijedno).
 
+### Mogući duplikati (US-13)
+Građanin može da ukaže službeniku da je neka prijava možda duplikat. Oznaka je **samo podatak za službenika**: ne menja status prijave, ništa ne briše i ne odlučuje da je prijava zaista duplikat – o tome i dalje odlučuje službenik (npr. odbijanjem preko `PATCH .../status`).
+
+#### Označavanje – `POST /api/prijave/:id/duplikat`
+Samo GRADJANIN (službenik i admin `403`, bez tokena `401`). Može se označiti **svoja** prijava (u bilo kom statusu) ili **tuđa javna** – u statusu `PRIHVACENA`, `U_OBRADI` ili `RESENA`. Oba polja u telu nisu obavezna:
+```json
+{ "originalId": 7, "napomena": "Ista rupa kao u prijavi #7." }
+```
+```json
+{}
+```
+- `201 { "id": 3, "prijavaId": 12, "originalId": 7, "napomena": "Ista rupa kao u prijavi #7.", "kreirana": "2026-12-20 10:15:00" }` – bez originala ili napomene tu je `null`.
+- `400 { "greska": "Proverite unete podatke", "polja": { "originalId": "...", "napomena": "..." } }`:
+  - `originalId` – broj (ili broj kao tekst) **druge** prijave koja postoji i koju građanin vidi (svoja ili tuđa javna); za tuđu nejavnu ista poruka kao za nepostojeću („Izabrana prijava ne postoji”); ista prijava → „Prijava ne može biti duplikat same sebe”;
+  - `napomena` – najviše 300 znakova posle brisanja razmaka na početku i kraju; prazna se čuva kao `null`.
+- `404 { "greska": "Prijava ne postoji" }` – ne postoji, ili je tuđa i nije javna (`NA_CEKANJU`, `ODBIJENA`) – ne otkrivamo da postoji.
+- `409 { "greska": "Već ste označili ovu prijavu kao mogući duplikat" }` – isti korisnik istu prijavu samo jednom (drugi korisnici mogu).
+- `400` neispravan broj prijave.
+
+#### Gde se oznake vide
+- **Službenik i admin:**
+  - `GET /api/prijave` – svaka prijava ima `"brojOznakaDuplikata": 2` (koliko građana ju je označilo; `0` ako niko).
+  - `GET /api/prijave/brojaci` – `oznaceniDuplikati`: koliko prijava **na čekanju** ima bar jednu oznaku.
+  - `GET /api/prijave/:id` (i odgovori na `PATCH .../status` i `PATCH .../sluzba`) – lista oznaka, od najstarije (`[]` ako ih nema):
+    ```json
+    "oznakeDuplikata": [
+      { "korisnik": { "ime": "Ana", "prezime": "Anić" }, "original": { "id": 7, "naslov": "Rupa na kolovozu" },
+        "napomena": "Ista rupa kao u prijavi #7.", "kreirana": "2026-12-20 10:15:00" },
+      { "korisnik": { "ime": "Pera", "prezime": "Perić" }, "original": null, "napomena": null, "kreirana": "2026-12-20 11:00:00" }
+    ]
+    ```
+- **Građanin** u `GET /api/prijave/:id` (svoja prijava) dobija samo `"moguciDuplikatOznacioSam": true/false` – da li ju je **on** označio. Ne vidi ko je još označio prijavu ni tuđe napomene. U `GET /api/prijave/moje` nema `brojOznakaDuplikata`.
+
 ### Administracija (US-10, US-17, US-14)
 Sve rute ispod `/api/admin` su **samo za ulogu ADMIN**: bez tokena `401`, građanin i službenik `403`. Nijedan odgovor ne sadrži lozinku ni njen hash.
 
@@ -511,4 +549,4 @@ Vremena (`kreirana`, `izmenjena`, `vreme`, `dodeljena`, `kreiran`, `kreirano`) s
 3. Otvorite `server/api.http`.
 4. Kliknite **Send Request** iznad svakog zahteva, **redom odozgo nadole**. Tokeni i brojevi prijava se sami prenose iz prethodnih odgovora, a odgovor se otvara sa desne strane.
 
-Scenario prolazi kroz sve rute: registracija i prijava građanina → nova prijava sa fotografijom (primer slika je `server/test/primeri/rupa.jpg`) → službenik pregleda, prihvata, dodeljuje službi i prebacuje u obradu → građanin vidi novi status i službu → odbijanje druge prijave sa razlogom → građanin čita obaveštenja o tim promenama i označava ih kao pročitana → administrator upravlja nalozima i kategorijama.
+Scenario prolazi kroz sve rute: registracija i prijava građanina → nova prijava sa fotografijom (primer slika je `server/test/primeri/rupa.jpg`) → službenik pregleda, prihvata, dodeljuje službi i prebacuje u obradu → građanin vidi novi status i službu → odbijanje druge prijave sa razlogom → građanin čita obaveštenja o tim promenama i označava ih kao pročitana → građanin ponovo prijavljuje isti problem i označava ga kao mogući duplikat, a službenik vidi oznake → administrator upravlja nalozima i kategorijama i pregleda statistiku.
