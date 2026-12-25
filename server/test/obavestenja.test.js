@@ -255,3 +255,260 @@ test("EN-05: korisnik ne dobija obaveštenje o promeni koju je sam napravio (gra
   assert.equal(obavestenjaZaPrijavu(id).length, 1);
   assert.equal(obavestenjaZaPrijavu(id)[0].korisnik_id, jovanId);
 });
+
+// ---------------------------- US-06 ----------------------------
+
+// Svaki test dobija novog građanina, da brojevi ne zavise od drugih testova
+let brojacGradjana = 0;
+async function sveziGradjanin() {
+  brojacGradjana += 1;
+  const korisnickoIme = `gradjanin${brojacGradjana}`;
+  const token = await noviGradjanin(korisnickoIme, "Petar", `Petrović ${brojacGradjana}`);
+  return { token, id: idKorisnika(korisnickoIme) };
+}
+
+const listaObavestenja = (token, upit = "") => posalji("GET", `/obavestenja${upit}`, null, token);
+const brojNeprocitanih = async (token) => (await posalji("GET", "/obavestenja/broj", null, token)).telo.neprocitana;
+const oznaciProcitano = (id, token) => posalji("PATCH", `/obavestenja/${id}/procitano`, null, token);
+const oznaciSva = (token) => posalji("PATCH", "/obavestenja/procitana", null, token);
+
+test("US-06: kada se status promeni, podnosilac u listi vidi obaveštenje sa prijavom i novim statusom", async () => {
+  const g = await sveziGradjanin();
+  const id = await novaPrijava("Oboreno stablo", g.token);
+
+  await promeniStatus(id, { status: "PRIHVACENA" });
+
+  const r = await listaObavestenja(g.token);
+  assert.equal(r.status, 200);
+  assert.equal(r.telo.length, 1);
+  const [o] = r.telo;
+  assert.deepEqual(o, {
+    id: o.id,
+    tip: "PROMENA_STATUSA",
+    poruka: "Vaša prijava „Oboreno stablo” je prihvaćena.",
+    stariStatus: "NA_CEKANJU",
+    noviStatus: "PRIHVACENA",
+    procitano: false,
+    kreirano: o.kreirano,
+    prijava: { id, naslov: "Oboreno stablo" },
+  });
+  assert.ok(Number.isInteger(o.id));
+  assert.match(o.kreirano, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+});
+
+test("US-06: u listi se vide i odbijanje sa razlogom i dodela službe", async () => {
+  const g = await sveziGradjanin();
+  const id = await novaPrijava("Divlja deponija", g.token);
+
+  await dodeliSluzbu(id, { sluzbaId: sluzbe[2].id });
+  await promeniStatus(id, { status: "ODBIJENA", razlog: "Zemljište je u privatnom vlasništvu." });
+
+  const r = await listaObavestenja(g.token);
+  assert.deepEqual(
+    r.telo.map((o) => [o.tip, o.stariStatus, o.noviStatus, o.poruka]),
+    [
+      [
+        "PROMENA_STATUSA",
+        "NA_CEKANJU",
+        "ODBIJENA",
+        "Vaša prijava „Divlja deponija” je odbijena. Razlog: Zemljište je u privatnom vlasništvu.",
+      ],
+      ["DODELA_SLUZBE", null, null, `Vaša prijava „Divlja deponija” je dodeljena službi ${sluzbe[2].naziv}.`],
+    ]
+  );
+});
+
+test("US-06: lista je poređana od najnovijeg i ima najviše 50 obaveštenja", async () => {
+  const g = await sveziGradjanin();
+  const id = await novaPrijava("Mnogo promena", g.token);
+  const dodaj = db.prepare(
+    `INSERT INTO obavestenje (korisnik_id, prijava_id, tip, stari_status, novi_status, poruka, kreirano)
+     VALUES (?, ?, 'PROMENA_STATUSA', 'NA_CEKANJU', 'PRIHVACENA', ?, datetime('2026-01-01 10:00:00', ?))`
+  );
+  // 55 obaveštenja: po jedno svakog dana, upisana tako da redosled upisa NIJE redosled vremena,
+  // plus jedno sa istim vremenom kao najnovije (tada prvo ide ono sa većim id)
+  for (let i = 0; i < 54; i++) {
+    const dan = (i * 7) % 54; // 0, 7, 14, … – svaki dan od 0 do 53 tačno jednom
+    dodaj.run(g.id, id, `dan ${dan}`, `+${dan} days`);
+  }
+  dodaj.run(g.id, id, "isto vreme, upisano posle", "+53 days");
+
+  const r = await listaObavestenja(g.token);
+  assert.equal(r.status, 200);
+  assert.equal(r.telo.length, 50);
+
+  const vremena = r.telo.map((o) => o.kreirano);
+  assert.deepEqual(vremena, [...vremena].sort().reverse(), "najnovija prva");
+  assert.equal(r.telo[0].poruka, "isto vreme, upisano posle", "kod istog vremena prvo ide novije upisano");
+  assert.equal(r.telo[0].kreirano, r.telo[1].kreirano);
+  assert.ok(r.telo[0].id > r.telo[1].id);
+});
+
+test("US-06: korisnik vidi samo svoja obaveštenja", async () => {
+  const ana = await sveziGradjanin();
+  const pera = await sveziGradjanin();
+  const anina = await novaPrijava("Anina prijava", ana.token);
+  const perina = await novaPrijava("Perina prijava", pera.token);
+
+  await promeniStatus(anina, { status: "PRIHVACENA" });
+  await promeniStatus(perina, { status: "U_OBRADI" });
+  await promeniStatus(perina, { status: "RESENA" });
+
+  const zaAnu = await listaObavestenja(ana.token);
+  assert.deepEqual(zaAnu.telo.map((o) => o.prijava.id), [anina]);
+  const zaPeru = await listaObavestenja(pera.token);
+  assert.deepEqual(zaPeru.telo.map((o) => o.prijava.id), [perina, perina]);
+  assert.equal(await brojNeprocitanih(ana.token), 1);
+  assert.equal(await brojNeprocitanih(pera.token), 2);
+
+  // Službenik koji je menjao statuse nema ta obaveštenja
+  const zaSluzbenika = await listaObavestenja(sluzbenik);
+  assert.equal(zaSluzbenika.status, 200);
+  assert.ok(zaSluzbenika.telo.every((o) => o.prijava.id !== anina && o.prijava.id !== perina));
+});
+
+test("US-06: filter ?neprocitana=1 vraća samo nepročitana, a nepoznata vrednost se odbija (400)", async () => {
+  const g = await sveziGradjanin();
+  const id = await novaPrijava("Prijava za filter", g.token);
+  await promeniStatus(id, { status: "PRIHVACENA" });
+  await promeniStatus(id, { status: "U_OBRADI" });
+  await promeniStatus(id, { status: "RESENA" });
+
+  const sva = (await listaObavestenja(g.token)).telo;
+  await oznaciProcitano(sva[1].id, g.token);
+
+  const neprocitana = await listaObavestenja(g.token, "?neprocitana=1");
+  assert.equal(neprocitana.status, 200);
+  assert.deepEqual(neprocitana.telo.map((o) => o.id), [sva[0].id, sva[2].id]);
+  assert.ok(neprocitana.telo.every((o) => o.procitano === false));
+
+  for (const upit of ["?neprocitana=0", "?neprocitana=", ""]) {
+    const r = await listaObavestenja(g.token, upit);
+    assert.equal(r.telo.length, 3, upit);
+  }
+
+  for (const upit of ["?neprocitana=da", "?neprocitana=2", "?neprocitana=true"]) {
+    const r = await listaObavestenja(g.token, upit);
+    assert.equal(r.status, 400, upit);
+    assert.ok(r.telo.greska);
+  }
+});
+
+test("US-06: brojač nepročitanih prati nova obaveštenja i čitanje", async () => {
+  const g = await sveziGradjanin();
+  assert.deepEqual((await posalji("GET", "/obavestenja/broj", null, g.token)).telo, { neprocitana: 0 });
+
+  const id = await novaPrijava("Prijava za brojač", g.token);
+  await promeniStatus(id, { status: "PRIHVACENA" });
+  await dodeliSluzbu(id, { sluzbaId: sluzbe[0].id });
+  assert.equal(await brojNeprocitanih(g.token), 2);
+
+  const [najnovije] = (await listaObavestenja(g.token)).telo;
+  await oznaciProcitano(najnovije.id, g.token);
+  assert.equal(await brojNeprocitanih(g.token), 1);
+});
+
+test("US-06: označavanje jednog obaveštenja kao pročitanog vraća obaveštenje (200)", async () => {
+  const g = await sveziGradjanin();
+  const id = await novaPrijava("Prijava za čitanje", g.token);
+  await promeniStatus(id, { status: "PRIHVACENA" });
+  await promeniStatus(id, { status: "U_OBRADI" });
+  const [novije, starije] = (await listaObavestenja(g.token)).telo;
+
+  const r = await oznaciProcitano(starije.id, g.token);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.telo, { ...starije, procitano: true });
+
+  // Ostala obaveštenja se ne diraju
+  const posle = (await listaObavestenja(g.token)).telo;
+  assert.deepEqual(posle.map((o) => [o.id, o.procitano]), [[novije.id, false], [starije.id, true]]);
+
+  // Ponovno označavanje nije greška
+  const ponovo = await oznaciProcitano(starije.id, g.token);
+  assert.equal(ponovo.status, 200);
+  assert.equal(ponovo.telo.procitano, true);
+});
+
+test("US-06: tuđe ili nepostojeće obaveštenje → 404, neispravan broj → 400, i ništa se ne menja", async () => {
+  const ana = await sveziGradjanin();
+  const pera = await sveziGradjanin();
+  const id = await novaPrijava("Anina tajna prijava", ana.token);
+  await promeniStatus(id, { status: "PRIHVACENA" });
+  const [anino] = (await listaObavestenja(ana.token)).telo;
+
+  const tudje = await oznaciProcitano(anino.id, pera.token);
+  assert.equal(tudje.status, 404);
+  assert.equal(tudje.telo.greska, "Obaveštenje ne postoji");
+
+  const nepostojece = await oznaciProcitano(999999, pera.token);
+  assert.equal(nepostojece.status, 404);
+  assert.deepEqual(nepostojece.telo, tudje.telo, "tuđe i nepostojeće daju isti odgovor");
+
+  // Ni službenik ni admin ne mogu da označe tuđe obaveštenje
+  for (const token of [sluzbenik, admin]) {
+    assert.equal((await oznaciProcitano(anino.id, token)).status, 404);
+  }
+
+  for (const neispravan of ["abc", "1.5", "-1"]) {
+    const r = await oznaciProcitano(neispravan, ana.token);
+    assert.equal(r.status, 400, neispravan);
+    assert.ok(r.telo.greska);
+  }
+
+  assert.equal(db.prepare("SELECT procitano FROM obavestenje WHERE id = ?").get(anino.id).procitano, 0);
+  assert.equal(await brojNeprocitanih(ana.token), 1);
+});
+
+test("US-06: označavanje svih kao pročitanih menja samo moja obaveštenja i vraća koliko ih je označeno", async () => {
+  const ana = await sveziGradjanin();
+  const pera = await sveziGradjanin();
+  const anina = await novaPrijava("Anina prijava", ana.token);
+  const perina = await novaPrijava("Perina prijava", pera.token);
+  await promeniStatus(anina, { status: "PRIHVACENA" });
+  await promeniStatus(anina, { status: "U_OBRADI" });
+  await dodeliSluzbu(anina, { sluzbaId: sluzbe[0].id });
+  await promeniStatus(perina, { status: "PRIHVACENA" });
+
+  // Jedno je već pročitano – ne broji se ponovo
+  const [prvo] = (await listaObavestenja(ana.token)).telo;
+  await oznaciProcitano(prvo.id, ana.token);
+
+  const r = await oznaciSva(ana.token);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.telo, { oznaceno: 2 });
+  assert.equal(await brojNeprocitanih(ana.token), 0);
+  assert.ok((await listaObavestenja(ana.token)).telo.every((o) => o.procitano === true));
+  assert.deepEqual((await listaObavestenja(ana.token, "?neprocitana=1")).telo, []);
+
+  // Perino obaveštenje je i dalje nepročitano
+  assert.equal(await brojNeprocitanih(pera.token), 1);
+
+  // Drugi put nema šta da se označi
+  assert.deepEqual((await oznaciSva(ana.token)).telo, { oznaceno: 0 });
+});
+
+test("US-06: obaveštenja traže prijavljenog korisnika (401)", async () => {
+  const zahtevi = [
+    ["GET", "/obavestenja"],
+    ["GET", "/obavestenja?neprocitana=1"],
+    ["GET", "/obavestenja/broj"],
+    ["PATCH", "/obavestenja/procitana"],
+    ["PATCH", "/obavestenja/1/procitano"],
+  ];
+  for (const [metoda, ruta] of zahtevi) {
+    const r = await posalji(metoda, ruta);
+    assert.equal(r.status, 401, `${metoda} ${ruta}`);
+    assert.ok(r.telo.greska);
+
+    const losToken = await posalji(metoda, ruta, null, "nije-pravi-token");
+    assert.equal(losToken.status, 401, `${metoda} ${ruta} sa neispravnim tokenom`);
+  }
+});
+
+test("US-06: obaveštenja su dostupna svim ulogama", async () => {
+  for (const token of [vesna, sluzbenik, admin]) {
+    assert.equal((await listaObavestenja(token)).status, 200);
+    assert.equal((await posalji("GET", "/obavestenja/broj", null, token)).status, 200);
+    assert.equal((await oznaciSva(token)).status, 200);
+  }
+});
