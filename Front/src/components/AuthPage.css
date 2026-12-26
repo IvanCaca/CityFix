@@ -1,0 +1,139 @@
+/* CityFix login + registracija. Stilovi su izolovani klasom cf-auth. */
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { margin: 0; min-height: 100%; width: 100%; }
+body { display: block; min-width: 320px; }
+#root { max-width: none; padding: 0; text-align: left; }
+
+.cf-auth {
+  --cf-blue: #235bdc;
+  --cf-blue-dark: #194dbf;
+  --cf-text: #1e293b;
+  --cf-muted: #6e7787;
+  --cf-border: #d9e0ea;
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 41% 59%;
+  color: var(--cf-text);
+  background: #f3f5f9;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+  font-size: 14px;
+}
+.cf-auth__hero {
+  color: #fff;
+  background: var(--cf-blue);
+  padding: clamp(30px, 4.5vw, 65px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 32px;
+}
+.cf-auth__brand, .cf-auth__mobile-brand { display: flex; align-items: center; gap: 10px; font-size: 21px; font-weight: 750; }
+.cf-auth__brand-icon {
+  background: #fff; color: var(--cf-blue);
+  border-radius: 8px; width: 33px; height: 33px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.cf-auth__brand-icon svg { width: 23px; height: 23px; }
+.cf-auth__hero-copy { max-width: 420px; }
+.cf-auth__hero-copy h1 { color: #fff; font-size: clamp(29px, 3.1vw, 45px); line-height: 1.2; margin: 0 0 24px; letter-spacing: -0.7px; }
+.cf-auth__hero-copy p { color: #e5edff; line-height: 1.65; font-size: 16px; margin: 0 0 35px; }
+.cf-auth__benefits { list-style: none; margin: 0; padding: 0; display: grid; gap: 17px; }
+.cf-auth__benefits li { display: flex; align-items: center; gap: 12px; font-weight: 500; }
+.cf-auth__benefits li span { width: 22px; height: 22px; flex: 0 0 22px; border-radius: 50%; background: #fff; color: var(--cf-blue); text-align: center; font-weight: 800; line-height: 22px; }
+.cf-auth__hero-footer { font-size: 12px; opacity: 0.8; margin: 0; }
+
+.cf-auth__content { padding: 36px 28px; min-height: 100vh; display: flex; justify-content: center; align-items: center; }
+.cf-auth__mobile-brand { display: none; }
+.cf-auth__card { width: min(100%, 438px); border-radius: 13px; background: #fff; padding: 38px; box-shadow: 0 6px 30px #293d6010; }
+.cf-auth__card h2 { color: #172033; margin: 0 0 7px; font-size: 26px; font-weight: 750; }
+.cf-auth__subtitle { color: var(--cf-muted); margin: 0 0 26px; line-height: 1.45; font-size: 13px; }
+.cf-auth__form { display: flex; flex-direction: column; gap: 16px; }
+.cf-auth__two-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.cf-auth__field { display: flex; flex-direction: column; gap: 7px; font-weight: 650; font-size: 13px; }
+.cf-auth__field input {
+  width: 100%; min-height: 43px; padding: 10px 12px;
+  border: 1px solid var(--cf-border); border-radius: 5px;
+  background: white; color: #172033; font: inherit; font-weight: 400;
+  transition: border-color 150ms, box-shadow 150ms;
+}
+.cf-auth__field input::placeholder { color: #a3adbd; }
+.cf-auth__field input:focus { border-color: var(--cf-blue); outline: 3px solid #235bdc20; }
+.cf-auth__field input:disabled { opacity: 0.7; cursor: wait; }
+.cf-auth__hint { margin: -5px 0 0; color: #87909d; font-size: 11px; line-height: 1.5; }
+.cf-auth__submit {
+  border: 0; min-height: 44px; border-radius: 5px;
+  background: var(--cf-blue); color: #fff; font-size: 14px;
+  font-family: inherit; font-weight: 650; cursor: pointer; width: 100%;
+}
+.cf-auth__submit:hover { background: var(--cf-blue-dark); }
+.cf-auth__submit:focus-visible, .cf-auth__switch button:focus-visible, .cf-auth__back:focus-visible { outline: 3px solid #78a6ff; outline-offset: 2px; }
+.cf-auth__submit:disabled { opacity: 0.65; cursor: wait; }
+.cf-auth__switch { margin: 6px 0 0; text-align: center; color: var(--cf-muted); font-size: 12px; }
+.cf-auth__switch button, .cf-auth__back { border: 0; padding: 0; background: transparent; color: var(--cf-blue); font-family: inherit; font-weight: 700; font-size: inherit; cursor: pointer; }
+.cf-auth__back { margin: 0 0 18px; font-size: 12px; }
+.cf-auth__alert { padding: 11px 13px; border-radius: 6px; margin: 0 0 19px; font-size: 12px; line-height: 1.5; }
+.cf-auth__alert--error { background: #fff0f0; border: 1px solid #f7b8b8; color: #ad2525; }
+.cf-auth__alert--success { background: #eef9f0; border: 1px solid #a3d3b0; color: #1d723a; }
+
+/* Telefon i tablet – raspored prilagođen Figma mockupu. */
+@media (max-width: 800px) {
+  .cf-auth {
+    display: block;
+    min-height: 100svh;
+    background: #f5f6f8;
+  }
+  .cf-auth__hero { display: none; }
+  .cf-auth__content {
+    min-height: 100svh;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: stretch;
+    padding: 28px 20px max(24px, env(safe-area-inset-bottom));
+  }
+  .cf-auth__mobile-brand {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    max-width: 480px;
+    margin: 0 auto 24px;
+    font-size: 20px;
+  }
+  .cf-auth__mobile-brand .cf-auth__brand-icon {
+    color: #fff;
+    background: var(--cf-blue);
+  }
+  .cf-auth__card {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    width: 100%;
+    max-width: 480px;
+    padding: 0;
+    margin: 0 auto;
+    background: transparent;
+    box-shadow: none;
+    border-radius: 0;
+  }
+  .cf-auth__card h2 { font-size: 24px; margin-bottom: 9px; }
+  .cf-auth__subtitle { font-size: 14px; margin-bottom: 24px; }
+  .cf-auth__form { flex: 1 1 auto; gap: 17px; }
+  .cf-auth__field { gap: 8px; }
+  .cf-auth__field input {
+    min-height: 48px;
+    font-size: 16px; /* iPhone ne uvećava stranicu pri fokusu */
+  }
+  .cf-auth__submit { min-height: 48px; font-size: 15px; }
+  .cf-auth__switch {
+    margin-top: auto;
+    padding-top: 24px;
+    padding-bottom: 4px;
+    font-size: 13px;
+  }
+  .cf-auth__two-cols { gap: 12px; }
+}
+
+@media (max-width: 360px) {
+  .cf-auth__content { padding-left: 16px; padding-right: 16px; }
+  .cf-auth__two-cols { grid-template-columns: 1fr; }
+}
